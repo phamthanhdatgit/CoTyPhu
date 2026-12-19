@@ -1,0 +1,172 @@
+// Client kết nối Phòng chơi Online / LAN qua HTTP + SSE (0 dependency)
+
+export class RoomClient {
+  constructor() {
+    this.code = null;
+    this.clientId = null;
+    this.role = null; // 'host' | 'guest' | null
+    this.slotIndex = -1;
+    this.lanIp = 'localhost';
+    this.port = 3000;
+    this.eventSource = null;
+    this.handlers = {};
+  }
+
+  get isActive() {
+    return Boolean(this.code && this.clientId);
+  }
+
+  get isHost() {
+    return this.role === 'host';
+  }
+
+  get isGuest() {
+    return this.role === 'guest';
+  }
+
+  on(eventName, fn) {
+    this.handlers[eventName] = fn;
+  }
+
+  _emit(eventName, data) {
+    this.handlers[eventName]?.(data);
+  }
+
+  async _parseJSON(res, fallbackMsg) {
+    const text = await res.text();
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : {};
+    } catch {
+      throw new Error('Server đang chạy bản cũ! Hãy tắt (Ctrl+C) và chạy lại "node server.js" rồi thử lại.');
+    }
+    if (!res.ok) throw new Error(json.error || fallbackMsg);
+    return json;
+  }
+
+  async createRoom(lobby, hostName) {
+    const res = await fetch('/api/rooms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lobby, hostName }),
+    });
+    const json = await this._parseJSON(res, 'Không thể tạo phòng.');
+
+    this.code = json.room.code;
+    this.clientId = json.clientId;
+    this.role = 'host';
+    this.slotIndex = 0;
+    this.lanIp = json.room.lanIp || 'localhost';
+    this.port = json.room.port || 3000;
+    this._connectSSE();
+    return json.room;
+  }
+
+  async joinRoom(code, name) {
+    const clean = String(code || '').trim().toUpperCase();
+    const res = await fetch(`/api/rooms/${encodeURIComponent(clean)}/join`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+    const json = await this._parseJSON(res, 'Không thể tham gia phòng.');
+
+    this.code = json.room.code;
+    this.clientId = json.clientId;
+    this.role = 'guest';
+    this.slotIndex = json.slotIndex;
+    this.lanIp = json.room.lanIp || 'localhost';
+    this.port = json.room.port || 3000;
+    this._connectSSE();
+    return json;
+  }
+
+  async updateLobby(lobby, started = undefined) {
+    if (!this.isActive || !this.isHost) return;
+    await fetch(`/api/rooms/${this.code}/lobby`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: this.clientId, lobby, started }),
+    }).catch(() => {});
+  }
+
+  async sendState(event, payload) {
+    if (!this.isActive || !this.isHost) return;
+    await fetch(`/api/rooms/${this.code}/state`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: this.clientId, event, payload }),
+    }).catch(() => {});
+  }
+
+  async sendAction(action, data = {}) {
+    if (!this.isActive) return;
+    await fetch(`/api/rooms/${this.code}/action`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: this.clientId, action, data }),
+    }).catch(() => {});
+  }
+
+  async leaveRoom() {
+    if (!this.isActive) return;
+    const code = this.code;
+    const clientId = this.clientId;
+    this.disconnect();
+    await fetch(`/api/rooms/${code}/leave`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId }),
+    }).catch(() => {});
+  }
+
+  disconnect() {
+    if (this.eventSource) {
+      this.eventSource.close();
+      this.eventSource = null;
+    }
+    this.code = null;
+    this.clientId = null;
+    this.role = null;
+    this.slotIndex = -1;
+  }
+
+  _connectSSE() {
+    if (this.eventSource) this.eventSource.close();
+    const url = `/api/rooms/${this.code}/events?clientId=${encodeURIComponent(this.clientId)}`;
+    const es = new EventSource(url);
+    this.eventSource = es;
+
+    const events = [
+      'connected',
+      'room_update',
+      'room_closed',
+      'kicked',
+      'member_left',
+      'snapshot',
+      'fx',
+      'prompt',
+      'prompt_close',
+      'client_action',
+      'game_over',
+    ];
+    events.forEach((ev) => {
+      es.addEventListener(ev, (e) => {
+        try {
+          const data = JSON.parse(e.data);
+          this._emit(ev, data);
+        } catch {
+          // ignore malformed payload
+        }
+      });
+    });
+  }
+
+  getInviteUrl() {
+    if (!this.code) return '';
+    const host = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+      ? `${this.lanIp}:${window.location.port || this.port}`
+      : window.location.host;
+    return `${window.location.protocol}//${host}/?room=${this.code}`;
+  }
+}

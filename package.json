@@ -1,0 +1,8 @@
+{
+  "name": "co-ty-phu-viet-nam-bon-mua",
+  "version": "1.2.0",
+  "description": "Cờ Tỷ Phú Việt Nam — Phiên bản Bốn Mùa (GDD v1.2)",
+  "scripts": {
+    "start": "node server.js"
+  }
+}

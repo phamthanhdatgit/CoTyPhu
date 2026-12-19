@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="vi" data-season="spring">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cờ Tỷ Phú Việt Nam — Phiên bản Bốn Mùa</title>
+  <meta name="theme-color" content="#e11d74" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Cờ Tỷ Phú VN" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/public/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/public/icon-192.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800;900&family=Playfair+Display:wght@700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./src/styles.css" />
+</head>
+<body>
+  <!-- Canvas hiệu ứng thời tiết 4 mùa + pháo hoa / xu vàng -->
+  <canvas id="weather-canvas"></canvas>
+
+  <!-- Toast thông báo nổi -->
+  <div id="toast-container" aria-live="polite"></div>
+
+  <!-- ==================== MÀN HÌNH SẢNH (LOBBY) ==================== -->
+  <section id="lobby-screen" class="screen active">
+    <div class="lobby-shell">
+      <header class="lobby-header">
+        <div class="brand-badge">PHIÊN BẢN BỐN MÙA • 34 TỈNH THÀNH • 60 THẺ BÀI</div>
+        <h1 class="brand-title">Cờ Tỷ Phú Việt Nam</h1>
+        <p class="brand-sub">Chiến thuật kinh tế hiện đại — 56 ô hành trình, 4 giao diện mùa sống động & âm thanh 4 mùa</p>
+      </header>
+
+      <div class="lobby-grid">
+        <!-- Cột trái: Cấu hình phòng -->
+        <div class="glass-card lobby-config">
+          <h2 class="section-title">⚙️ Cấu hình phòng đấu</h2>
+
+          <div class="config-block">
+            <label class="config-label">Giao diện Bốn Mùa (xem trước trực tiếp)</label>
+            <div class="season-picker" id="lobby-season-picker">
+              <button type="button" class="season-btn active" data-season="spring">
+                <span class="s-icon">🌸</span>
+                <span class="s-name">Mùa Xuân</span>
+                <span class="s-sub">Đào & Mai</span>
+              </button>
+              <button type="button" class="season-btn" data-season="summer">
+                <span class="s-icon">☀️</span>
+                <span class="s-name">Mùa Hạ</span>
+                <span class="s-sub">Biển & Nắng</span>
+              </button>
+              <button type="button" class="season-btn" data-season="autumn">
+                <span class="s-icon">🍁</span>
+                <span class="s-name">Mùa Thu</span>
+                <span class="s-sub">Lá & Sương</span>
+              </button>
+              <button type="button" class="season-btn" data-season="winter">
+                <span class="s-icon">❄️</span>
+                <span class="s-name">Mùa Đông</span>
+                <span class="s-sub">Tuyết & Đèn ấm</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="config-row">
+            <div class="config-block">
+              <label class="config-label">Số lượng xúc xắc</label>
+              <div class="segmented" id="dice-count-picker">
+                <button type="button" class="seg-btn active" data-val="2">🎲🎲 2 Xúc xắc <small>(22,2%)</small></button>
+                <button type="button" class="seg-btn" data-val="3">🎲🎲🎲 3 Xúc xắc <small>(16,7%)</small></button>
+              </div>
+            </div>
+
+            <div class="config-block">
+              <label class="config-label">Số người chơi (3 – 10)</label>
+              <div class="stepper">
+                <button type="button" id="player-minus" class="step-btn">−</button>
+                <span id="player-count-display" class="step-val">4</span>
+                <button type="button" id="player-plus" class="step-btn">+</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="config-row">
+            <div class="config-block">
+              <label class="config-label">Chống AFK (Auto-roll)</label>
+              <div class="segmented" id="afk-picker">
+                <button type="button" class="seg-btn" data-val="0">Tắt</button>
+                <button type="button" class="seg-btn" data-val="20">20s</button>
+                <button type="button" class="seg-btn active" data-val="25">25s</button>
+                <button type="button" class="seg-btn" data-val="30">30s</button>
+              </div>
+            </div>
+
+            <div class="config-block">
+              <label class="config-label">Điều kiện kết thúc</label>
+              <div class="segmented" id="endmode-picker">
+                <button type="button" class="seg-btn active" data-val="survival">🏆 Sinh tồn</button>
+                <button type="button" class="seg-btn" data-val="45">⏱️ 45p</button>
+                <button type="button" class="seg-btn" data-val="60">⏱️ 60p</button>
+                <button type="button" class="seg-btn" data-val="90">⏱️ 90p</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="lobby-audio-bar">
+            <button type="button" id="lobby-bgm-toggle" class="chip-btn active">🎵 Nhạc nền 4 mùa: Bật</button>
+            <button type="button" id="lobby-sfx-toggle" class="chip-btn active">🔊 Hiệu ứng SFX: Bật</button>
+            <button type="button" id="lobby-fullscreen-btn" class="chip-btn">⛶ Toàn màn hình</button>
+            <button type="button" id="lobby-install-pwa" class="chip-btn active hidden">⬇️ Cài App</button>
+          </div>
+        </div>
+
+        <!-- Cột phải: Danh sách người chơi & Phòng Online/LAN -->
+        <div class="glass-card lobby-players">
+          <div class="players-header-row">
+            <h2 class="section-title">👥 Danh sách người chơi</h2>
+            <span class="hint-pill">Tại máy • Bot AI • Mời Online</span>
+          </div>
+
+          <!-- Thanh Phòng chơi Online / LAN -->
+          <div id="mp-bar" class="mp-bar">
+            <!-- Trạng thái chưa mở phòng -->
+            <div id="mp-idle" class="mp-idle">
+              <button type="button" id="btn-create-room" class="mp-btn primary">🌐 Tạo phòng mời người khác</button>
+              <div class="mp-join-group">
+                <input id="join-name-input" class="mp-input" type="text" maxlength="16" placeholder="Tên bạn" />
+                <input id="join-code-input" class="mp-input code" type="text" maxlength="6" placeholder="Mã phòng" />
+                <button type="button" id="btn-join-room" class="mp-btn success">🔑 Tham gia</button>
+              </div>
+            </div>
+
+            <!-- Trạng thái đang ở trong phòng (Chủ phòng hoặc Khách) -->
+            <div id="mp-active" class="mp-active hidden">
+              <div class="mp-room-top">
+                <div class="mp-code-pill">
+                  <span id="mp-role-tag" class="mp-role-tag">CHỦ PHÒNG</span>
+                  Mã phòng: <strong id="mp-room-code">------</strong>
+                </div>
+                <div class="mp-room-actions">
+                  <button type="button" id="btn-copy-invite" class="mp-btn small primary">📋 Copy link mời</button>
+                  <button type="button" id="btn-leave-room" class="mp-btn small danger">🚪 Rời / Đóng</button>
+                </div>
+              </div>
+              <div id="mp-room-hint" class="mp-room-hint"></div>
+            </div>
+          </div>
+
+          <div id="lobby-player-list" class="lobby-player-list"></div>
+
+          <button type="button" id="btn-start-game" class="primary-cta">
+            🚀 BẮT ĐẦU VÁN ĐẤU
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== MÀN HÌNH BÀN CỜ CHÍNH ==================== -->
+  <section id="game-screen" class="screen">
+    <!-- Thanh trên cùng -->
+    <header class="topbar glass-bar">
+      <div class="topbar-left">
+        <span class="mini-logo">🏛️ Cờ Tỷ Phú Việt Nam</span>
+        <span id="hud-turn-badge" class="pill-badge">Lượt 1</span>
+        <span id="hud-clock-badge" class="pill-badge">⏱️ 00:00</span>
+      </div>
+
+      <div class="topbar-center">
+        <div class="quick-season-bar" id="ingame-season-bar" title="Đổi giao diện & nhạc nền 4 mùa">
+          <button type="button" class="qs-btn active" data-season="spring">🌸 Xuân</button>
+          <button type="button" class="qs-btn" data-season="summer">☀️ Hạ</button>
+          <button type="button" class="qs-btn" data-season="autumn">🍁 Thu</button>
+          <button type="button" class="qs-btn" data-season="winter">❄️ Đông</button>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <button type="button" id="btn-fullscreen" class="icon-btn" title="Hiển thị toàn màn hình">⛶ Toàn màn hình</button>
+        <button type="button" id="btn-toggle-3d" class="icon-btn" title="Bật/tắt góc nhìn 2.5D">🧊 2.5D</button>
+        <button type="button" id="btn-bgm-toggle" class="icon-btn active" title="Nhạc nền 4 mùa">🎵</button>
+        <button type="button" id="btn-sfx-toggle" class="icon-btn active" title="Hiệu ứng âm thanh">🔊</button>
+        <button type="button" id="btn-rules" class="icon-btn" title="Luật chơi GDD v1.2">📖 Luật</button>
+        <button type="button" id="btn-back-lobby" class="icon-btn danger-soft" title="Về sảnh">🚪</button>
+      </div>
+    </header>
+
+    <!-- Không gian chơi 3 cột -->
+    <main class="game-layout">
+      <!-- Cột trái: Danh sách người chơi -->
+      <aside class="side-panel left-panel glass-card">
+        <div class="panel-head">
+          <h3>👥 Người chơi</h3>
+          <button type="button" id="btn-manage-assets" class="mini-action-btn">💼 Tài sản</button>
+        </div>
+        <div id="players-sidebar" class="players-sidebar"></div>
+      </aside>
+
+      <!-- Trung tâm: Bàn cờ 56 ô -->
+      <section class="board-stage">
+        <div id="board-wrapper" class="board-wrapper">
+          <div id="game-board" class="game-board">
+            <!-- 56 ô sẽ được render bằng JS -->
+
+            <!-- Vùng trung tâm 13x13 của bàn cờ -->
+            <div class="board-center">
+              <div class="center-emblem">
+                <div class="emblem-season-tag" id="center-season-tag">🌸 MÙA XUÂN</div>
+                <div class="emblem-title">CỜ TỶ PHÚ VIỆT NAM</div>
+              </div>
+
+              <!-- Thông tin lượt hiện tại & Đồng hồ AFK -->
+              <div class="turn-banner" id="turn-banner">
+                <span class="tb-token" id="tb-token">🐉</span>
+                <div class="tb-info">
+                  <div class="tb-name" id="tb-name">Lượt của An</div>
+                  <div class="tb-sub" id="tb-sub">Vòng 0 • Tiền mặt $5,000</div>
+                </div>
+                <div class="afk-ring" id="afk-ring" title="Đếm ngược chống AFK">
+                  <span id="afk-seconds">25</span>s
+                </div>
+              </div>
+
+              <!-- Khay Xúc xắc 3D -->
+              <div class="dice-arena">
+                <div id="dice-container" class="dice-container"></div>
+                <div id="dice-result-label" class="dice-result-label">Sẵn sàng tung xúc xắc!</div>
+              </div>
+
+              <!-- Cụm nút hành động chính -->
+              <div class="action-dock" id="action-dock">
+                <button type="button" id="btn-roll" class="roll-cta">🎲 ĐỔ XÚC XẮC</button>
+                <div id="jail-actions" class="jail-actions hidden">
+                  <button type="button" id="btn-jail-card" class="sub-cta gold hidden">🎫 Dùng Thẻ ra tù</button>
+                  <button type="button" id="btn-jail-bail" class="sub-cta blue">💵 Nộp bảo lãnh $1000</button>
+                </div>
+              </div>
+
+              <!-- Thanh trạng thái ô Đánh đổi & Chồng bài -->
+              <div class="center-status-strip">
+                <div class="status-chip" id="tradeoff-status-chip">
+                  ⚡ Đánh đổi: <strong>Sẵn sàng</strong>
+                </div>
+                <div class="status-chip" id="decks-status-chip">
+                  🎴 KV: <strong id="kv-count">30</strong> • ✨ CH: <strong id="ch-count">30</strong>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Cột phải: Chi tiết ô & Nhật ký trận đấu -->
+      <aside class="side-panel right-panel glass-card">
+        <!-- Thẻ soi ô đang chọn / hover -->
+        <div class="inspector-box" id="tile-inspector">
+          <div class="inspector-empty">👆 Nhấn vào bất kỳ ô nào trên bàn cờ để xem chi tiết giá đất, tiền thuê & chủ sở hữu.</div>
+        </div>
+
+        <div class="panel-head log-head">
+          <h3>📜 Nhật ký ván đấu</h3>
+        </div>
+        <div id="event-log" class="event-log"></div>
+      </aside>
+    </main>
+  </section>
+
+  <!-- ==================== MODAL CHUNG ==================== -->
+  <div id="modal-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div id="modal-card" class="modal-card"></div>
+  </div>
+
+  <!-- Layer tiền bay nổi -->
+  <div id="floating-fx-layer"></div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
