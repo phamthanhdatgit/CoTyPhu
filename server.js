@@ -292,6 +292,28 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    // POST /api/rooms/:code/rtc -> Chuyển tiếp tín hiệu WebRTC Voice Chat (offer / answer / ice) giữa mọi thành viên
+    if (req.method === 'POST' && sub === 'rtc') {
+      try {
+        const body = await readBody(req);
+        if (!room.members.has(body.clientId)) {
+          return sendJSON(res, 403, { error: 'Bạn không thuộc phòng này.' });
+        }
+        const payload = {
+          fromClientId: body.clientId,
+          signal: body.signal,
+        };
+        if (body.toClientId) {
+          broadcast(room, 'rtc_signal', payload, { onlyClientId: body.toClientId });
+        } else {
+          broadcast(room, 'rtc_signal', payload, { excludeClientId: body.clientId });
+        }
+        return sendJSON(res, 200, { ok: true });
+      } catch (err) {
+        return sendJSON(res, 400, { error: err.message });
+      }
+    }
+
     // POST /api/rooms/:code/leave -> Rời phòng
     if (req.method === 'POST' && sub === 'leave') {
       try {

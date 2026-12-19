@@ -13,6 +13,7 @@ const PRECACHE_URLS = [
   '/src/fx/dice3d.js',
   '/src/engine/gameEngine.js',
   '/src/net/roomClient.js',
+  '/src/net/voiceChat.js',
   '/public/icon.svg',
   '/public/icon-192.png',
   '/public/icon-512.png',

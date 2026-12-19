@@ -108,6 +108,15 @@ export class RoomClient {
     }).catch(() => {});
   }
 
+  async sendRtcSignal(toClientId, signal) {
+    if (!this.isActive) return;
+    await fetch(`/api/rooms/${this.code}/rtc`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: this.clientId, toClientId, signal }),
+    }).catch(() => {});
+  }
+
   async leaveRoom() {
     if (!this.isActive) return;
     const code = this.code;
@@ -148,6 +157,7 @@ export class RoomClient {
       'prompt',
       'prompt_close',
       'client_action',
+      'rtc_signal',
       'game_over',
     ];
     events.forEach((ev) => {
