@@ -23,8 +23,22 @@ const voiceChat = new VoiceChatManager(roomClient, {
     activeSpeakingSet = speakingSet;
     updateSpeakingVisuals(speakingSet);
   },
+  onP2PStatusChange: (openCount) => updateP2PBadge(openCount),
+  onP2PMessage: (peerId, msg) => handleIncomingP2PMessage(peerId, msg),
   onToast: (msg, type) => showToast(msg, type),
 });
+
+function updateP2PBadge(openCount) {
+  const badge = $('#hud-p2p-badge');
+  if (!badge) return;
+  const active = roomClient.isActive && openCount > 0;
+  badge.classList.toggle('hidden', !active);
+  if (active) {
+    badge.textContent = `⚡ P2P (${openCount})`;
+    badge.style.color = '#10b981';
+    badge.style.borderColor = '#10b981';
+  }
+}
 
 function syncVoiceButtons() {
   const micOn = voiceChat.micEnabled && voiceChat.micReady;
@@ -1081,9 +1095,65 @@ function buildSnapshotFromEngine() {
   };
 }
 
-function broadcastSnapshot() {
-  if (roomClient.isHost && engine) {
-    roomClient.sendState('snapshot', buildSnapshotFromEngine(), engine.exportState());
+let serverSnapshotTimer = null;
+
+function getExpectedRemotePeerCount() {
+  if (!engine) return Math.max(0, lobbyState.players.filter((p) => p.remoteClientId).length);
+  return engine.players.filter((p) => p.remoteClientId && !p.bankrupt).length;
+}
+
+// Gửi sự kiện từ Chủ phòng -> Khách: ƯU TIÊN P2P TRỰC TIẾP (15-30ms), chỉ dùng HTTP khi cần dự phòng
+function sendHostEvent(event, payload, { targetClientId = null, forceHttp = false } = {}) {
+  if (!roomClient.isHost) return;
+  if (targetClientId) {
+    const sent = voiceChat.sendP2PTo(targetClientId, { event, payload });
+    if (!sent || forceHttp) {
+      roomClient.sendState(event, payload);
+    }
+    return;
+  }
+  const sentCount = voiceChat.broadcastP2P({ event, payload });
+  const needHttpFallback = forceHttp || sentCount < getExpectedRemotePeerCount();
+  if (needHttpFallback) {
+    roomClient.sendState(event, payload);
+  }
+}
+
+// Gửi hành động từ Khách -> Chủ phòng: ƯU TIÊN P2P TRỰC TIẾP (15-30ms), tự fallback HTTP nếu P2P chưa mở
+function sendClientActionFast(action, data = {}) {
+  if (!roomClient.isActive) return;
+  if (roomClient.hostClientId && voiceChat.sendP2PTo(roomClient.hostClientId, {
+    event: 'client_action',
+    payload: {
+      clientId: roomClient.clientId,
+      slotIndex: roomClient.slotIndex,
+      action,
+      data,
+    },
+  })) {
+    return;
+  }
+  roomClient.sendAction(action, data);
+}
+
+function broadcastSnapshot(immediateHttp = false) {
+  if (!roomClient.isHost || !engine) return;
+  const snap = buildSnapshotFromEngine();
+  // 1. Bắn ngay qua P2P DataChannel tới mọi máy (0 lag, siêu mượt từng bước nhảy!)
+  const sentP2P = voiceChat.broadcastP2P({ event: 'snapshot', payload: snap });
+
+  // 2. Lưu backup lên server Render (throttle 550ms để không nghẽn HTTP khi quân cờ đi 10 bước liên tiếp)
+  const syncHttp = () => {
+    if (roomClient.isHost && engine) {
+      roomClient.sendState('snapshot', snap, engine.exportState());
+    }
+  };
+  if (immediateHttp || sentP2P < getExpectedRemotePeerCount()) {
+    clearTimeout(serverSnapshotTimer);
+    syncHttp();
+  } else {
+    clearTimeout(serverSnapshotTimer);
+    serverSnapshotTimer = setTimeout(syncHttp, 550);
   }
 }
 
@@ -1165,19 +1235,19 @@ function askRemotePrompt(player, kind, payload, fallbackValue, timeoutMs = 0) {
 
     if (timeoutMs > 0) {
       timer = setTimeout(() => {
-        roomClient.sendState('prompt_close', { promptId, targetClientId: player.remoteClientId });
+        sendHostEvent('prompt_close', { promptId, targetClientId: player.remoteClientId }, { targetClientId: player.remoteClientId });
         finish(fallbackValue);
       }, timeoutMs);
     }
 
     pendingPrompts.set(promptId, { resolve: finish, targetClientId: player.remoteClientId, fallbackValue });
     showToast(`⏳ Đang chờ ${player.name} (Online) quyết định...`, 'info');
-    roomClient.sendState('prompt', {
+    sendHostEvent('prompt', {
       promptId,
       targetClientId: player.remoteClientId,
       kind,
       payload,
-    });
+    }, { targetClientId: player.remoteClientId });
   });
 }
 
@@ -1302,90 +1372,113 @@ function setupRoomRealtimeHandlers() {
     }
   });
 
+// Xử lý gói tin đến trực tiếp qua P2P WebRTC DataChannel (dùng chung logic với SSE)
+function handleIncomingP2PMessage(peerId, msg) {
+  if (!msg || !msg.event) return;
+  const { event, payload } = msg;
+  if (event === 'snapshot' && roomClient.isGuest) {
+    enterRemoteGameFromSnapshot(payload);
+  } else if (event === 'fx' && roomClient.isGuest) {
+    handleGuestFxEvent(payload);
+  } else if (event === 'prompt' && roomClient.isGuest) {
+    handleGuestPromptEvent(payload);
+  } else if (event === 'prompt_close' && roomClient.isGuest) {
+    if (payload?.targetClientId === roomClient.clientId) closeModal();
+  } else if (event === 'game_over' && roomClient.isGuest) {
+    showGameOverModal(payload.rankings, payload.mode);
+  } else if (event === 'client_action' && roomClient.isHost) {
+    handleHostClientAction(payload);
+  }
+}
+
+async function handleGuestFxEvent(fx) {
+  if (!roomClient.isGuest || !fx) return;
+  if (fx.kind === 'season') applySeason(fx.season);
+  if (fx.kind === 'sound') playSoundHook(fx.name, fx.arg);
+  if (fx.kind === 'toast') showToast(fx.msg, fx.type);
+  if (fx.kind === 'log') appendLog(fx.entry);
+  if (fx.kind === 'money') spawnFloatingMoney(fx.delta);
+  if (fx.kind === 'celebrate') weatherFX.spawnBurst(window.innerWidth * 0.5, window.innerHeight * 0.45, fx.type, 34);
+  if (fx.kind === 'diceRoll') {
+    if (fx.rollId && fx.rollId <= lastShownDiceRollId) return;
+    if (fx.rollId) lastShownDiceRollId = fx.rollId;
+    $('#dice-result-label').textContent = 'Đang tung xúc xắc...';
+    await dice3D.rollTo(fx.values, fx.special);
+    const sum = fx.values.reduce((a, b) => a + b, 0);
+    $('#dice-result-label').textContent = fx.special
+      ? `⭐ ${fx.values.join(' + ')} = ${sum} (TỔ HỢP ĐẶC BIỆT!)`
+      : `🎲 Tổng điểm: ${fx.values.join(' + ')} = ${sum}`;
+  }
+  if (fx.kind === 'card') {
+    showCardModal({ ...fx.player, isBot: true }, fx.card);
+  }
+}
+
+async function handleGuestPromptEvent({ promptId, targetClientId, kind, payload }) {
+  if (!roomClient.isGuest || targetClientId !== roomClient.clientId) return;
+  let value = null;
+  if (kind === 'buy') {
+    value = await showBuyPropertyModal(payload.player, payload.tile);
+  } else if (kind === 'build') {
+    value = await showBuildModal(payload.player, payload.tile, payload.st, payload.maxCanBuild);
+  } else if (kind === 'tradeoff') {
+    value = await showTradeoffModal(payload.player, payload.maxSteps);
+  } else if (kind === 'takeover') {
+    value = await showTakeoverModal(payload.challenger, payload.owner, payload.tile, payload.info);
+  } else if (kind === 'direct_sale') {
+    value = await showOwnerDirectSaleModal(payload.owner, payload.challenger, payload.tile, payload.price);
+  } else if (kind === 'liquidate') {
+    await showRemoteAssetManagerModal(payload.playerId, { forced: true, reason: payload.reason });
+    value = true;
+  }
+  sendClientActionFast('prompt_reply', { promptId, value });
+}
+
+function handleHostClientAction({ clientId, slotIndex, action, data }) {
+  if (!roomClient.isHost || !engine) return;
+
+  if (action === 'prompt_reply') {
+    const pending = pendingPrompts.get(data.promptId);
+    if (pending && pending.targetClientId === clientId) {
+      pending.resolve(data.value);
+    }
+    return;
+  }
+
+  const actor = engine.players.find((pl) => pl.remoteClientId === clientId);
+  const actorId = actor ? actor.id : slotIndex;
+
+  if (action === 'sell_house') {
+    engine.sellHouse(actorId, data.tileId);
+    return;
+  }
+  if (action === 'mortgage') {
+    engine.mortgageProperty(actorId, data.tileId);
+    return;
+  }
+  if (action === 'redeem') {
+    engine.redeemProperty(actorId, data.tileId);
+    return;
+  }
+
+  if (engine.currentPlayer.id !== actorId) return;
+  if (action === 'roll') engine.rollDice(false);
+  if (action === 'jail_card') engine.useJailFreeCard(actorId);
+  if (action === 'jail_bail') engine.payJailBail(actorId);
+}
+
   // Guest nhận hiệu ứng SFX / Xúc xắc / Toast / Log / Thẻ bài / Đổi mùa
-  roomClient.on('fx', async (fx) => {
-    if (!roomClient.isGuest || !fx) return;
-    if (fx.kind === 'season') applySeason(fx.season);
-    if (fx.kind === 'sound') playSoundHook(fx.name, fx.arg);
-    if (fx.kind === 'toast') showToast(fx.msg, fx.type);
-    if (fx.kind === 'log') appendLog(fx.entry);
-    if (fx.kind === 'money') spawnFloatingMoney(fx.delta);
-    if (fx.kind === 'celebrate') weatherFX.spawnBurst(window.innerWidth * 0.5, window.innerHeight * 0.45, fx.type, 34);
-    if (fx.kind === 'diceRoll') {
-      if (fx.rollId) lastShownDiceRollId = Math.max(lastShownDiceRollId, fx.rollId);
-      $('#dice-result-label').textContent = 'Đang tung xúc xắc...';
-      await dice3D.rollTo(fx.values, fx.special);
-      const sum = fx.values.reduce((a, b) => a + b, 0);
-      $('#dice-result-label').textContent = fx.special
-        ? `⭐ ${fx.values.join(' + ')} = ${sum} (TỔ HỢP ĐẶC BIỆT!)`
-        : `🎲 Tổng điểm: ${fx.values.join(' + ')} = ${sum}`;
-    }
-    if (fx.kind === 'card') {
-      showCardModal({ ...fx.player, isBot: true }, fx.card);
-    }
-  });
+  roomClient.on('fx', (fx) => handleGuestFxEvent(fx));
 
   // Guest nhận yêu cầu Modal quyết định dành riêng cho mình
-  roomClient.on('prompt', async ({ promptId, targetClientId, kind, payload }) => {
-    if (!roomClient.isGuest || targetClientId !== roomClient.clientId) return;
-    let value = null;
-    if (kind === 'buy') {
-      value = await showBuyPropertyModal(payload.player, payload.tile);
-    } else if (kind === 'build') {
-      value = await showBuildModal(payload.player, payload.tile, payload.st, payload.maxCanBuild);
-    } else if (kind === 'tradeoff') {
-      value = await showTradeoffModal(payload.player, payload.maxSteps);
-    } else if (kind === 'takeover') {
-      value = await showTakeoverModal(payload.challenger, payload.owner, payload.tile, payload.info);
-    } else if (kind === 'direct_sale') {
-      value = await showOwnerDirectSaleModal(payload.owner, payload.challenger, payload.tile, payload.price);
-    } else if (kind === 'liquidate') {
-      await showRemoteAssetManagerModal(payload.playerId, { forced: true, reason: payload.reason });
-      value = true;
-    }
-    roomClient.sendAction('prompt_reply', { promptId, value });
-  });
+  roomClient.on('prompt', (data) => handleGuestPromptEvent(data));
 
   roomClient.on('game_over', ({ rankings, mode }) => {
     if (roomClient.isGuest) showGameOverModal(rankings, mode);
   });
 
   // Host nhận hành động từ Guest gửi lên
-  roomClient.on('client_action', ({ clientId, slotIndex, action, data }) => {
-    if (!roomClient.isHost || !engine) return;
-
-    if (action === 'prompt_reply') {
-      const pending = pendingPrompts.get(data.promptId);
-      if (pending && pending.targetClientId === clientId) {
-        pendingPrompts.delete(data.promptId);
-        pending.resolve(data.value);
-      }
-      return;
-    }
-
-    const actor = engine.players.find((pl) => pl.remoteClientId === clientId);
-    const actorId = actor ? actor.id : slotIndex;
-
-    // Quản lý tài sản (bán nhà / cầm đất / chuộc đất) của chính người chơi đó
-    if (action === 'sell_house') {
-      engine.sellHouse(actorId, data.tileId);
-      return;
-    }
-    if (action === 'mortgage') {
-      engine.mortgageProperty(actorId, data.tileId);
-      return;
-    }
-    if (action === 'redeem') {
-      engine.redeemProperty(actorId, data.tileId);
-      return;
-    }
-
-    // Các hành động chỉ hợp lệ khi đúng lượt của Guest
-    if (engine.currentPlayer.id !== actorId) return;
-    if (action === 'roll') engine.rollDice(false);
-    if (action === 'jail_card') engine.useJailFreeCard(actorId);
-    if (action === 'jail_bail') engine.payJailBail(actorId);
-  });
+  roomClient.on('client_action', (data) => handleHostClientAction(data));
 }
 
 function createEngineHooks() {
@@ -1397,32 +1490,32 @@ function createEngineHooks() {
     },
     onLog: (entry) => {
       appendLog(entry);
-      if (roomClient.isHost) roomClient.sendState('fx', { kind: 'log', entry });
+      sendHostEvent('fx', { kind: 'log', entry });
     },
     onToast: (msg, type) => {
       showToast(msg, type);
-      if (roomClient.isHost) roomClient.sendState('fx', { kind: 'toast', msg, type });
+      sendHostEvent('fx', { kind: 'toast', msg, type });
     },
     onSound: (name, arg) => {
       playSoundHook(name, arg);
-      if (roomClient.isHost) roomClient.sendState('fx', { kind: 'sound', name, arg });
+      sendHostEvent('fx', { kind: 'sound', name, arg });
     },
     onCelebrate: (type) => {
       const cx = window.innerWidth * 0.5;
       const cy = window.innerHeight * 0.45;
       weatherFX.spawnBurst(cx, cy, type, 34);
-      if (roomClient.isHost) roomClient.sendState('fx', { kind: 'celebrate', type });
+      sendHostEvent('fx', { kind: 'celebrate', type });
     },
     onMoneyEffect: (playerId, delta) => {
       spawnFloatingMoney(delta);
-      if (roomClient.isHost) roomClient.sendState('fx', { kind: 'money', delta });
+      sendHostEvent('fx', { kind: 'money', delta });
     },
     onTurnStart: (player) => handleTurnStart(player),
     onStopTimer: () => stopAfkTimer(),
     onDiceRoll: async (values, special) => {
       lastDiceRollId += 1;
       lastDiceWasSpecial = Boolean(special);
-      if (roomClient.isHost) roomClient.sendState('fx', { kind: 'diceRoll', values, special, rollId: lastDiceRollId });
+      sendHostEvent('fx', { kind: 'diceRoll', values, special, rollId: lastDiceRollId });
       $('#dice-result-label').textContent = 'Đang tung xúc xắc...';
       await dice3D.rollTo(values, special);
       const sum = values.reduce((a, b) => a + b, 0);
@@ -1431,7 +1524,7 @@ function createEngineHooks() {
         : `🎲 Tổng điểm: ${values.join(' + ')} = ${sum}`;
     },
     onShowCard: (player, card) => {
-      if (roomClient.isHost) roomClient.sendState('fx', { kind: 'card', player: { name: player.name, token: player.token }, card });
+      sendHostEvent('fx', { kind: 'card', player: { name: player.name, token: player.token }, card });
       return showCardModal(player, card);
     },
     onAskBuyProperty: (player, tile) =>
@@ -1460,7 +1553,7 @@ function createEngineHooks() {
         ? askRemotePrompt(player, 'liquidate', { playerId: player.id, reason }, true)
         : showAssetManagerModal(player, { forced: true, reason, eng }),
     onGameOver: (rankings, mode) => {
-      if (roomClient.isHost) roomClient.sendState('game_over', { rankings, mode });
+      sendHostEvent('game_over', { rankings, mode }, { forceHttp: true });
       showGameOverModal(rankings, mode);
     },
   };
@@ -1912,7 +2005,7 @@ function stopTimers() {
 $('#btn-roll').addEventListener('click', () => {
   soundEngine.playClick();
   if (roomClient.isGuest) {
-    roomClient.sendAction('roll');
+    sendClientActionFast('roll');
     return;
   }
   if (!engine) return;
@@ -1921,7 +2014,7 @@ $('#btn-roll').addEventListener('click', () => {
 
 $('#btn-jail-card').addEventListener('click', () => {
   if (roomClient.isGuest) {
-    roomClient.sendAction('jail_card');
+    sendClientActionFast('jail_card');
     return;
   }
   if (!engine) return;
@@ -1930,7 +2023,7 @@ $('#btn-jail-card').addEventListener('click', () => {
 
 $('#btn-jail-bail').addEventListener('click', () => {
   if (roomClient.isGuest) {
-    roomClient.sendAction('jail_bail');
+    sendClientActionFast('jail_bail');
     return;
   }
   if (!engine) return;
@@ -2005,16 +2098,16 @@ function showRemoteAssetManagerModal(playerId, { forced = false, reason = '' }) 
       );
 
       $$('.ram-sell').forEach((b) => b.addEventListener('click', () => {
-        roomClient.sendAction('sell_house', { tileId: Number(b.dataset.tid) });
-        setTimeout(renderRemoteAssets, 260);
+        sendClientActionFast('sell_house', { tileId: Number(b.dataset.tid) });
+        setTimeout(renderRemoteAssets, 160);
       }));
       $$('.ram-mort').forEach((b) => b.addEventListener('click', () => {
-        roomClient.sendAction('mortgage', { tileId: Number(b.dataset.tid) });
-        setTimeout(renderRemoteAssets, 260);
+        sendClientActionFast('mortgage', { tileId: Number(b.dataset.tid) });
+        setTimeout(renderRemoteAssets, 160);
       }));
       $$('.ram-redeem').forEach((b) => b.addEventListener('click', () => {
-        roomClient.sendAction('redeem', { tileId: Number(b.dataset.tid) });
-        setTimeout(renderRemoteAssets, 260);
+        sendClientActionFast('redeem', { tileId: Number(b.dataset.tid) });
+        setTimeout(renderRemoteAssets, 160);
       }));
       $('#ram-close').addEventListener('click', () => {
         soundEngine.playClick();
@@ -2476,6 +2569,7 @@ function renderFullLogs(logs) {
 }
 
 function appendLog(entry) {
+  if (!entry || persistedLogs.some((l) => l.id === entry.id)) return;
   persistedLogs.unshift(entry);
   if (persistedLogs.length > 120) persistedLogs.pop();
   const box = $('#event-log');

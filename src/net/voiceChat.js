@@ -185,11 +185,28 @@ export class VoiceChatManager {
 
     const peerObj = {
       pc,
+      dc: null,
       audioEl,
       pendingCandidates: [],
       analyser: null,
     };
     this.peers.set(peerId, peerObj);
+
+    // Kênh P2P DataChannel tốc độ cao để truyền dữ liệu game trực tiếp máy-tới-máy
+    if (shouldInitiate) {
+      try {
+        const dc = pc.createDataChannel('game-sync', { ordered: true });
+        this._setupDataChannel(peerId, peerObj, dc);
+      } catch {
+        // ignore
+      }
+    } else {
+      pc.ondatachannel = (e) => {
+        if (e.channel && e.channel.label === 'game-sync') {
+          this._setupDataChannel(peerId, peerObj, e.channel);
+        }
+      };
+    }
 
     // Gắn track micro cục bộ nếu đã có; nếu không có mic vẫn thêm transceiver nhận âm thanh
     if (this.localStream) {
@@ -292,9 +309,75 @@ export class VoiceChatManager {
     }
   }
 
+  _setupDataChannel(peerId, peerObj, dc) {
+    peerObj.dc = dc;
+    dc.onopen = () => {
+      this.callbacks.onP2PStatusChange?.(this.getOpenDataChannelCount());
+    };
+    dc.onclose = () => {
+      this.callbacks.onP2PStatusChange?.(this.getOpenDataChannelCount());
+    };
+    dc.onerror = () => {
+      this.callbacks.onP2PStatusChange?.(this.getOpenDataChannelCount());
+    };
+    dc.onmessage = (e) => {
+      try {
+        const msg = JSON.parse(e.data);
+        this.callbacks.onP2PMessage?.(peerId, msg);
+      } catch {
+        // ignore malformed message
+      }
+    };
+  }
+
+  getOpenDataChannelCount() {
+    let count = 0;
+    for (const peer of this.peers.values()) {
+      if (peer.dc && peer.dc.readyState === 'open') count++;
+    }
+    return count;
+  }
+
+  isP2PConnected(peerId) {
+    const peer = this.peers.get(peerId);
+    return Boolean(peer && peer.dc && peer.dc.readyState === 'open');
+  }
+
+  sendP2PTo(peerId, msg) {
+    const peer = this.peers.get(peerId);
+    if (!peer || !peer.dc || peer.dc.readyState !== 'open') return false;
+    try {
+      peer.dc.send(JSON.stringify(msg));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  broadcastP2P(msg) {
+    let sent = 0;
+    const raw = JSON.stringify(msg);
+    for (const peer of this.peers.values()) {
+      if (peer.dc && peer.dc.readyState === 'open') {
+        try {
+          peer.dc.send(raw);
+          sent++;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return sent;
+  }
+
   removePeer(peerId) {
     const peer = this.peers.get(peerId);
     if (!peer) return;
+    try {
+      peer.dc?.close();
+    } catch {
+      // ignore
+    }
     try {
       peer.pc.close();
     } catch {
@@ -306,6 +389,7 @@ export class VoiceChatManager {
     }
     this.peers.delete(peerId);
     this.speakingSet.delete(peerId);
+    this.callbacks.onP2PStatusChange?.(this.getOpenDataChannelCount());
   }
 
   disconnectAllPeers() {

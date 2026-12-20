@@ -4,6 +4,7 @@ export class RoomClient {
   constructor() {
     this.code = null;
     this.clientId = null;
+    this.hostClientId = null;
     this.role = null; // 'host' | 'guest' | null
     this.slotIndex = -1;
     this.lanIp = 'localhost';
@@ -54,6 +55,7 @@ export class RoomClient {
 
     this.code = json.room.code;
     this.clientId = json.clientId;
+    this.hostClientId = json.room.hostClientId || json.clientId;
     this.role = 'host';
     this.slotIndex = 0;
     this.lanIp = json.room.lanIp || 'localhost';
@@ -97,6 +99,7 @@ export class RoomClient {
 
     this.code = json.room.code;
     this.clientId = json.clientId;
+    this.hostClientId = json.room.hostClientId || null;
     this.role = json.isHost ? 'host' : 'guest';
     this.slotIndex = json.slotIndex;
     this.lanIp = json.room.lanIp || 'localhost';
@@ -190,6 +193,7 @@ export class RoomClient {
   attachExistingHost({ code, clientId, lanIp = 'localhost', port = 3000 }) {
     this.code = code;
     this.clientId = clientId;
+    this.hostClientId = clientId;
     this.role = 'host';
     this.slotIndex = 0;
     this.lanIp = lanIp;
