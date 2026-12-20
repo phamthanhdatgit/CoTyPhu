@@ -398,6 +398,39 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    // POST /api/rooms/:code/kick -> Chủ phòng kick một thành viên ra khỏi phòng (cả ở Lobby lẫn trong ván đấu)
+    if (req.method === 'POST' && sub === 'kick') {
+      try {
+        const body = await readBody(req);
+        if (body.clientId !== room.hostClientId) {
+          return sendJSON(res, 403, { error: 'Chỉ chủ phòng mới có quyền kick người chơi.' });
+        }
+        const targetId = String(body.targetClientId || '');
+        if (!targetId || targetId === room.hostClientId) {
+          return sendJSON(res, 400, { error: 'Không thể kick chủ phòng.' });
+        }
+        const targetMember = room.members.get(targetId);
+        if (targetMember) {
+          room.members.delete(targetId);
+          const sl = room.lobby?.players?.[targetMember.slotIndex];
+          if (sl && sl.remoteClientId === targetId) {
+            sl.remoteClientId = null;
+            if (!room.started) sl.mode = 'open';
+          }
+          broadcast(room, 'kicked', { reason: 'Bạn đã bị Chủ phòng mời ra khỏi phòng.' }, { onlyClientId: targetId });
+          const targetRes = room.clients.get(targetId);
+          if (targetRes) {
+            try { targetRes.end(); } catch {}
+            room.clients.delete(targetId);
+          }
+          broadcast(room, 'room_update', { room: publicRoomSummary(room) });
+        }
+        return sendJSON(res, 200, { ok: true, room: publicRoomSummary(room) });
+      } catch (err) {
+        return sendJSON(res, 400, { error: err.message });
+      }
+    }
+
     // POST /api/rooms/:code/leave -> Rời phòng
     if (req.method === 'POST' && sub === 'leave') {
       try {

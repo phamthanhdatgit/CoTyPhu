@@ -438,6 +438,41 @@ body {
   border-color: #10b981;
   color: #059669;
 }
+.lp-kick-btn {
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.14);
+  color: #ef4444;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s;
+}
+.lp-kick-btn:hover {
+  background: #ef4444;
+  color: #fff;
+  border-color: #ef4444;
+}
+.pc-kick-btn {
+  margin-left: auto;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.12);
+  color: #ef4444;
+  font-family: inherit;
+  font-size: 9.5px;
+  font-weight: 800;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.pc-kick-btn:hover {
+  background: #ef4444;
+  color: #fff;
+}
 html[data-season="winter"] .lp-bot-toggle.is-bot { color: #a5b4fc; }
 html[data-season="winter"] .lp-bot-toggle.is-open { color: #7dd3fc; }
 html[data-season="winter"] .lp-bot-toggle.is-online { color: #6ee7b7; }

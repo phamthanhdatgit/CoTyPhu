@@ -150,6 +150,23 @@ export class RoomClient {
     }).catch(() => {});
   }
 
+  clearSavedSession() {
+    try {
+      localStorage.removeItem('cotyphu_room_session');
+    } catch {
+      // ignore
+    }
+  }
+
+  async kickMember(targetClientId) {
+    if (!this.isActive || !this.isHost || !targetClientId) return;
+    await fetch(`/api/rooms/${this.code}/kick`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: this.clientId, targetClientId }),
+    }).catch(() => {});
+  }
+
   async leaveRoom() {
     if (!this.isActive) return;
     const code = this.code;

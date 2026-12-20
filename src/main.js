@@ -215,14 +215,16 @@ function renderLobbyPlayers() {
       badgeClass = 'is-open';
     }
 
+    const showLobbyKick = roomClient.isHost && i > 0;
     const row = document.createElement('div');
     row.className = 'lobby-player-row';
     row.innerHTML = `
       <div class="lp-token" style="background:${p.color}" title="${p.label}">${p.token}</div>
       <input class="lp-name" type="text" maxlength="16" value="${p.name}" data-idx="${i}" aria-label="Tên người chơi ${i + 1}" ${canEditName ? '' : 'disabled'} />
-      <button type="button" class="lp-bot-toggle ${badgeClass}" data-idx="${i}" ${isGuest || i === 0 ? 'disabled' : ''} title="${p.remoteClientId ? 'Nhấn để mời người này ra khỏi phòng' : 'Nhấn để xóa / mở mời Online'}">
+      <button type="button" class="lp-bot-toggle ${badgeClass}" data-idx="${i}" ${isGuest || i === 0 ? 'disabled' : ''} title="${p.remoteClientId ? 'Người chơi Online' : 'Nhấn để chuyển: Tại máy / Mở mời Online'}">
         ${badgeText}
       </button>
+      ${showLobbyKick ? `<button type="button" class="lp-kick-btn" data-kick-idx="${i}" title="Mời người chơi này ra khỏi phòng">🚫 Kick</button>` : ''}
     `;
     list.appendChild(row);
   }
@@ -294,6 +296,30 @@ function renderLobbyPlayers() {
   }
 
   if (!isGuest) {
+    list.querySelectorAll('.lp-kick-btn').forEach((kbtn) => {
+      kbtn.addEventListener('click', async () => {
+        soundEngine.playClick();
+        const idx = Number(kbtn.dataset.kickIdx);
+        const slot = lobbyState.players[idx];
+        if (!slot) return;
+        const kickedName = slot.name;
+        const targetCid = slot.remoteClientId;
+        slot.remoteClientId = null;
+        slot.mode = 'open';
+        slot.isBot = false;
+        slot.name = PLAYER_PRESETS[idx].defaultName;
+        if (targetCid) {
+          voiceChat.removePeer(targetCid);
+          await roomClient.kickMember(targetCid);
+        } else {
+          syncLobbyToRoom();
+        }
+        renderLobbyPlayers();
+        renderMultiplayerBar();
+        showToast(`🚫 Đã kick ${kickedName} khỏi phòng.`, 'warn');
+      });
+    });
+
     list.querySelectorAll('.lp-bot-toggle').forEach((btn) => {
       btn.addEventListener('click', async (e) => {
         soundEngine.playClick();
@@ -925,9 +951,16 @@ function setupRoomRealtimeHandlers() {
   });
 
   roomClient.on('kicked', ({ reason }) => {
-    showToast(reason || 'Bạn đã bị mời khỏi phòng.', 'warn');
+    showToast(`🚫 ${reason || 'Bạn đã bị Chủ phòng mời ra khỏi phòng.'}`, 'danger');
     voiceChat.disconnectAllPeers();
+    roomClient.clearSavedSession();
     roomClient.disconnect();
+    stopTimers();
+    engine = null;
+    remoteSnapshot = null;
+    closeModal();
+    $('#game-screen').classList.remove('active');
+    $('#lobby-screen').classList.add('active');
     renderLobbyPlayers();
   });
 
@@ -1239,6 +1272,40 @@ function getViewState() {
   return remoteSnapshot;
 }
 
+async function kickPlayerInGame(playerId) {
+  if (!roomClient.isHost || !engine) return;
+  const p = engine.players[playerId];
+  if (!p || p.bankrupt || p.id === 0) return;
+
+  const targetCid = p.remoteClientId;
+  p.remoteClientId = null;
+  p.isBot = false;
+
+  // Giải phóng mọi modal đang chờ của người bị kick
+  for (const [pid, item] of pendingPrompts.entries()) {
+    if (targetCid && item.targetClientId === targetCid) {
+      item.resolve(item.fallbackValue);
+    }
+  }
+
+  if (targetCid) {
+    voiceChat.removePeer(targetCid);
+    await roomClient.kickMember(targetCid);
+  }
+
+  const wasCurrentTurn = engine.currentPlayer.id === p.id;
+  engine.addLog(`🚫 Chủ phòng đã kick ${p.name} khỏi ván đấu! Toàn bộ tài sản trả về Ngân hàng.`, 'danger');
+  showToast(`🚫 Đã kick ${p.name} khỏi ván đấu.`, 'warn');
+  await engine.declareBankruptcy(p, null, 0);
+
+  if (wasCurrentTurn && !engine.gameOver) {
+    stopAfkTimer();
+    engine.endTurn();
+  }
+  broadcastSnapshot();
+  renderAll();
+}
+
 // ==================== RENDER TOÀN BỘ GIAO DIỆN ====================
 function renderAll() {
   const view = getViewState();
@@ -1326,6 +1393,7 @@ function renderAll() {
             <div class="pc-name-row">
               <span class="pc-name">${p.name}</span>
               ${p.isBot ? '<span class="mini-tag jail">🤖 Tạm thay</span>' : p.remoteClientId ? `<span class="mini-tag">${isMe ? 'Bạn' : 'Online'}</span>` : ''}
+              ${roomClient.isHost && !view.gameOver && !p.bankrupt && p.id !== 0 ? `<button type="button" class="pc-kick-btn" data-ingame-kick="${p.id}" title="Kick ${p.name} khỏi ván đấu">🚫 Kick</button>` : ''}
             </div>
             <div class="pc-money ${p.money < 500 ? 'low' : ''}">${p.bankrupt ? 'PHÁ SẢN' : fmt(p.money)}</div>
             <div class="pc-tags">
@@ -1339,6 +1407,36 @@ function renderAll() {
       `;
     })
     .join('');
+
+  // Gắn sự kiện Kick người chơi trong trận cho Chủ phòng
+  if (roomClient.isHost && engine) {
+    sb.querySelectorAll('.pc-kick-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        soundEngine.playClick();
+        const pid = Number(btn.dataset.ingameKick);
+        const target = engine.players[pid];
+        if (!target || target.bankrupt) return;
+        openModal(`
+          <div class="modal-title">🚫 Kick người chơi: ${target.name}</div>
+          <div class="modal-sub">
+            Bạn có chắc muốn mời <b>${target.name}</b> ra khỏi ván đấu không?<br/>
+            Người này sẽ bị ngắt kết nối ngay lập tức và toàn bộ tài sản sẽ trả về Ngân hàng.
+          </div>
+          <div class="modal-actions">
+            <button type="button" id="k-cancel" class="btn btn-ghost">Hủy</button>
+            <button type="button" id="k-confirm" class="btn btn-danger">🚫 Xác nhận Kick</button>
+          </div>
+        `);
+        $('#k-cancel').addEventListener('click', () => { soundEngine.playClick(); closeModal(); });
+        $('#k-confirm').addEventListener('click', async () => {
+          soundEngine.playClick();
+          closeModal();
+          await kickPlayerInGame(pid);
+        });
+      });
+    });
+  }
 
   // Render banner lượt giữa bàn cờ
   $('#tb-token').textContent = cur.token;
