@@ -157,6 +157,7 @@ const server = http.createServer(async (req, res) => {
         lastEngineState: null,
         members: new Map(),
         clients: new Map(),
+        disconnectTimers: new Map(),
         updatedAt: Date.now(),
       };
       room.members.set(hostClientId, {
@@ -191,12 +192,39 @@ const server = http.createServer(async (req, res) => {
       return sendJSON(res, 200, { room: publicRoomSummary(room) });
     }
 
-    // GET /api/rooms/:code/sync?since=0 -> Đồng bộ dự phòng chống đơ khi SSE bị chậm hoặc rớt ngầm
+    // Helper: Đánh dấu thành viên đang online (hủy timer văng giả 18s; nếu trước đó đã bị báo văng thì tự trả lại quyền!)
+    const markMemberAlive = (cid) => {
+      if (!cid) return;
+      const oldTimer = room.disconnectTimers?.get(cid);
+      if (oldTimer) {
+        clearTimeout(oldTimer);
+        room.disconnectTimers.delete(cid);
+      }
+      const m = room.members.get(cid);
+      if (m && m.disconnected) {
+        m.disconnected = false;
+        broadcast(room, m.isHost ? 'host_reconnected' : 'member_reconnected', {
+          clientId: m.clientId,
+          slotIndex: m.slotIndex,
+          name: m.name,
+        });
+        broadcast(room, 'room_update', { room: publicRoomSummary(room) });
+      }
+    };
+
+    // GET /api/rooms/:code/sync?since=0&clientId=... -> Đồng bộ dự phòng chống đơ + heartbeat giữ online
     if (req.method === 'GET' && sub === 'sync') {
       const since = Number(parsedUrl.searchParams.get('since') || 0);
+      const syncClientId = parsedUrl.searchParams.get('clientId') || '';
+      const sinceMatchId = Number(parsedUrl.searchParams.get('matchId') || 0);
+      markMemberAlive(syncClientId);
+
       const snap = room.lastSnapshot;
       const currentSeq = Number(snap?.seq || 0);
-      if (snap && currentSeq > since) {
+      const currentMatchId = Number(snap?.startTime || 0);
+      const matchChanged = Boolean(snap && sinceMatchId && currentMatchId && currentMatchId !== sinceMatchId);
+
+      if (snap && (currentSeq > since || matchChanged)) {
         return sendJSON(res, 200, {
           changed: true,
           seq: currentSeq,
@@ -386,8 +414,11 @@ const server = http.createServer(async (req, res) => {
         }
         if (body.event === 'snapshot') {
           const prevSeq = Number(room.lastSnapshot?.seq || 0);
+          const prevMatchId = Number(room.lastSnapshot?.startTime || 0);
           const nextSeq = Number(body.payload?.seq || prevSeq + 1);
-          if (nextSeq >= prevSeq) {
+          const nextMatchId = Number(body.payload?.startTime || 0);
+          const isNewMatch = Boolean(nextMatchId && prevMatchId && nextMatchId !== prevMatchId);
+          if (isNewMatch || nextSeq >= prevSeq) {
             room.lastSnapshot = { ...body.payload, seq: nextSeq };
           }
           if (body.engineState) {
@@ -410,6 +441,7 @@ const server = http.createServer(async (req, res) => {
           return sendJSON(res, 403, { error: 'Bạn không thuộc phòng này.' });
         }
         const member = room.members.get(body.clientId);
+        markMemberAlive(body.clientId);
         broadcast(
           room,
           'client_action',
@@ -533,9 +565,8 @@ const server = http.createServer(async (req, res) => {
         Connection: 'keep-alive',
         'X-Accel-Buffering': 'no',
       });
-      const member = room.members.get(clientId);
-      if (member) member.disconnected = false;
       room.clients.set(clientId, res);
+      markMemberAlive(clientId);
       res.write(`event: connected\ndata: ${JSON.stringify({ room: publicRoomSummary(room), snapshot: room.lastSnapshot })}\n\n`);
 
       const keepAlive = setInterval(() => {
@@ -552,14 +583,23 @@ const server = http.createServer(async (req, res) => {
           room.clients.delete(clientId);
           const m = room.members.get(clientId);
           if (m && room.started) {
-            m.disconnected = true;
-            if (m.isHost) {
-              // Chủ phòng bị văng -> KHÔNG đóng phòng, chỉ thông báo nhẹ chờ chủ phòng quay lại
-              broadcast(room, 'host_disconnected', { name: m.name }, { excludeClientId: clientId });
-            } else {
-              broadcast(room, 'member_disconnected', { clientId, slotIndex: m.slotIndex, name: m.name });
-              broadcast(room, 'room_update', { room: publicRoomSummary(room) });
-            }
+            // Thời gian đệm 18 giây: tránh báo "văng" giả khi proxy Render reset SSE định kỳ
+            const prevTimer = room.disconnectTimers.get(clientId);
+            if (prevTimer) clearTimeout(prevTimer);
+            const timer = setTimeout(() => {
+              room.disconnectTimers.delete(clientId);
+              // Nếu sau 18s vẫn chưa có kết nối SSE mới -> lúc này mới xác nhận là bị văng thật
+              if (!room.clients.has(clientId) && room.members.has(clientId)) {
+                m.disconnected = true;
+                if (m.isHost) {
+                  broadcast(room, 'host_disconnected', { name: m.name }, { excludeClientId: clientId });
+                } else {
+                  broadcast(room, 'member_disconnected', { clientId, slotIndex: m.slotIndex, name: m.name });
+                  broadcast(room, 'room_update', { room: publicRoomSummary(room) });
+                }
+              }
+            }, 18000);
+            room.disconnectTimers.set(clientId, timer);
           }
         }
       });

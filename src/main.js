@@ -55,6 +55,7 @@ let persistedLogs = [];    // lưu toàn bộ nhật ký hiện tại (dùng cho
 let pendingPrompts = new Map(); // host chờ trả lời modal từ guest
 let snapshotSeq = 0;
 let lastAppliedSeq = 0;
+let lastAppliedMatchId = 0;
 let lastDiceRollId = 0;
 let lastShownDiceRollId = 0;
 let lastDiceWasSpecial = false;
@@ -90,6 +91,7 @@ function savePersistedState(immediate = false) {
             }
           : null,
         engineState: engine ? engine.exportState() : null,
+        snapshotSeq,
         remoteSnapshot: roomClient.isGuest ? remoteSnapshot : null,
         logs: engine ? engine.logs.slice(0, 120) : persistedLogs.slice(0, 120),
       };
@@ -657,7 +659,7 @@ function setupLobbyEvents() {
   // Kênh đồng bộ dự phòng cho Khách (mỗi 1.8s + ngay khi quay lại tab / có mạng lại) -> CHỐNG ĐƠ 100%!
   const syncGuestNow = async () => {
     if (!roomClient.isGuest || !roomClient.isActive) return;
-    const data = await roomClient.fetchSync(lastAppliedSeq);
+    const data = await roomClient.fetchSync(lastAppliedSeq, lastAppliedMatchId);
     if (!data) return;
     if (data.changed && data.snapshot) {
       enterRemoteGameFromSnapshot(data.snapshot);
@@ -1113,7 +1115,16 @@ function restoreHostEngineState(engineState, seasonName) {
 
 function enterRemoteGameFromSnapshot(snap) {
   if (!snap) return;
-  // Chống gói cũ đến trễ ghi đè trạng thái mới
+  // Nếu bắt đầu ván mới hoặc Chủ phòng vừa tạo lại phiên -> reset seq để không bao giờ bị chặn cập nhật!
+  const snapMatchId = Number(snap.startTime || 0);
+  if (snapMatchId && lastAppliedMatchId && snapMatchId !== lastAppliedMatchId) {
+    lastAppliedSeq = 0;
+    lastShownDiceRollId = 0;
+    persistedLogs = [];
+  }
+  if (snapMatchId) lastAppliedMatchId = snapMatchId;
+
+  // Chống gói cũ đến trễ ghi đè trạng thái mới trong cùng 1 ván
   if (snap.seq && snap.seq < lastAppliedSeq) return;
   if (snap.seq) lastAppliedSeq = snap.seq;
 
@@ -1379,6 +1390,12 @@ function handleHostClientAction({ clientId, slotIndex, action, data }) {
 
   const actor = engine.players.find((pl) => pl.remoteClientId === clientId);
   const actorId = actor ? actor.id : slotIndex;
+  // Nếu người chơi vừa gửi được thao tác trực tiếp -> đảm bảo tắt ngay trạng thái Bot tạm thay!
+  if (actor && actor.isBot) {
+    actor.isBot = false;
+    broadcastSnapshot();
+    renderAll();
+  }
 
   if (action === 'sell_house') {
     engine.sellHouse(actorId, data.tileId);
@@ -2589,6 +2606,7 @@ async function restorePersistedState() {
 
   // 3. Khôi phục bàn cờ & nhật ký (cho cả Local và Host)
   if (saved.screen === 'game' && saved.engineState) {
+    if (saved.snapshotSeq) snapshotSeq = Math.max(snapshotSeq, Number(saved.snapshotSeq));
     $('#lobby-screen').classList.remove('active');
     $('#game-screen').classList.add('active');
     applySeason(saved.season || lobbyState.season);

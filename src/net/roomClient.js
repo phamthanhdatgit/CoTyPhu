@@ -10,6 +10,7 @@ export class RoomClient {
     this.lanIp = 'localhost';
     this.port = 3000;
     this.eventSource = null;
+    this.reconnectTimer = null;
     this.handlers = {};
   }
 
@@ -201,10 +202,11 @@ export class RoomClient {
     this._connectSSE();
   }
 
-  async fetchSync(sinceSeq = 0) {
+  async fetchSync(sinceSeq = 0, matchId = 0) {
     if (!this.isActive) return null;
     try {
-      const res = await fetch(`/api/rooms/${this.code}/sync?since=${encodeURIComponent(sinceSeq)}`, { cache: 'no-store' });
+      const q = `since=${encodeURIComponent(sinceSeq)}&clientId=${encodeURIComponent(this.clientId || '')}&matchId=${encodeURIComponent(matchId || 0)}`;
+      const res = await fetch(`/api/rooms/${this.code}/sync?${q}`, { cache: 'no-store' });
       if (!res.ok) return null;
       return await res.json();
     } catch {
@@ -213,6 +215,10 @@ export class RoomClient {
   }
 
   disconnect() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.eventSource) {
       this.eventSource.close();
       this.eventSource = null;
@@ -224,10 +230,25 @@ export class RoomClient {
   }
 
   _connectSSE() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.eventSource) this.eventSource.close();
+    if (!this.code || !this.clientId) return;
+
     const url = `/api/rooms/${this.code}/events?clientId=${encodeURIComponent(this.clientId)}`;
     const es = new EventSource(url);
     this.eventSource = es;
+
+    // Tự hồi sinh SSE nếu trình duyệt/mobile đóng hẳn EventSource khi đổi tab hoặc mạng chập chờn
+    es.onerror = () => {
+      if (es.readyState === EventSource.CLOSED && this.isActive && this.eventSource === es) {
+        this.reconnectTimer = setTimeout(() => {
+          if (this.isActive) this._connectSSE();
+        }, 2000);
+      }
+    };
 
     const events = [
       'connected',
