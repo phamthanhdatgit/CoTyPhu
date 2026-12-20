@@ -186,6 +186,16 @@ export class RoomClient {
     }).catch(() => {});
   }
 
+  attachExistingHost({ code, clientId, lanIp = 'localhost', port = 3000 }) {
+    this.code = code;
+    this.clientId = clientId;
+    this.role = 'host';
+    this.slotIndex = 0;
+    this.lanIp = lanIp;
+    this.port = port;
+    this._connectSSE();
+  }
+
   disconnect() {
     if (this.eventSource) {
       this.eventSource.close();

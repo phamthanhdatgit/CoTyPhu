@@ -35,7 +35,7 @@ export class GameEngine {
     };
     this.hooks = hooks; // callbacks để UI render, chạy animation, âm thanh, hiện modal
 
-    this.players = config.players.map((p, idx) => ({
+    this.players = (config.players || []).map((p, idx) => ({
       id: idx,
       name: p.name,
       color: p.color,
@@ -1138,6 +1138,58 @@ export class GameEngine {
         if (a.player.bankrupt !== b.player.bankrupt) return a.player.bankrupt ? 1 : -1;
         return b.netWorth - a.netWorth;
       });
+  }
+
+  exportState() {
+    return {
+      config: { ...this.config },
+      players: this.players.map((p) => ({
+        ...p,
+        jailFreeCards: [...p.jailFreeCards],
+      })),
+      tileStates: this.tileStates.map((st) => ({ ...st })),
+      khivanDeck: [...this.khivanDeck],
+      khivanDiscard: [...this.khivanDiscard],
+      cohoiDeck: [...this.cohoiDeck],
+      cohoiDiscard: [...this.cohoiDiscard],
+      tradeoffLocked: this.tradeoffLocked,
+      currentPlayerIndex: this.currentPlayerIndex,
+      turnNumber: this.turnNumber,
+      turnSpecialCount: this.turnSpecialCount,
+      lastDiceValues: [...this.lastDiceValues],
+      lastDiceSum: this.lastDiceSum,
+      phase: this.gameOver ? 'GAME_OVER' : 'WAITING_ROLL',
+      gameOver: this.gameOver,
+      winnerId: this.winner ? this.winner.id : null,
+      startTime: this.startTime,
+      logs: this.logs.slice(0, 120),
+    };
+  }
+
+  importState(saved) {
+    if (!saved) return;
+    this.config = { ...this.config, ...saved.config };
+    this.players = saved.players.map((p) => ({
+      ...p,
+      jailFreeCards: Array.isArray(p.jailFreeCards) ? [...p.jailFreeCards] : [],
+    }));
+    this.tileStates = saved.tileStates.map((st) => ({ ...st }));
+    this.khivanDeck = [...(saved.khivanDeck || [])];
+    this.khivanDiscard = [...(saved.khivanDiscard || [])];
+    this.cohoiDeck = [...(saved.cohoiDeck || [])];
+    this.cohoiDiscard = [...(saved.cohoiDiscard || [])];
+    this.tradeoffLocked = Boolean(saved.tradeoffLocked);
+    this.currentPlayerIndex = Number(saved.currentPlayerIndex || 0);
+    this.turnNumber = Number(saved.turnNumber || 1);
+    this.turnSpecialCount = Number(saved.turnSpecialCount || 0);
+    this.lastDiceValues = Array.isArray(saved.lastDiceValues) ? [...saved.lastDiceValues] : Array(this.config.diceCount).fill(1);
+    this.lastDiceSum = Number(saved.lastDiceSum || this.config.diceCount);
+    this.gameOver = Boolean(saved.gameOver);
+    this.phase = this.gameOver ? 'GAME_OVER' : 'WAITING_ROLL';
+    this.isBusy = false;
+    this.winner = saved.winnerId !== null && saved.winnerId !== undefined ? this.players[saved.winnerId] : null;
+    this.startTime = Number(saved.startTime || Date.now());
+    this.logs = Array.isArray(saved.logs) ? [...saved.logs] : [];
   }
 
   delay(ms) {

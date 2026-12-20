@@ -87,11 +87,58 @@ const lobbyState = {
 
 let engine = null;
 let remoteSnapshot = null; // dùng khi là người tham gia (Guest)
+let persistedLogs = [];    // lưu toàn bộ nhật ký hiện tại (dùng cho cả Local, Host & Guest)
 let pendingPrompts = new Map(); // host chờ trả lời modal từ guest
 let selectedTileId = 0;
 let afkInterval = null;
 let afkRemaining = 0;
 let clockInterval = null;
+
+const PERSIST_KEY = 'cotyphu_full_state_v1';
+let saveStateTimer = null;
+
+function savePersistedState(immediate = false) {
+  const doSave = () => {
+    try {
+      const inGame = $('#game-screen')?.classList.contains('active');
+      const payload = {
+        savedAt: Date.now(),
+        screen: inGame ? 'game' : 'lobby',
+        season: lobbyState.season,
+        selectedTileId,
+        lobbyState: {
+          ...lobbyState,
+          players: lobbyState.players.map((p) => ({ ...p })),
+        },
+        roomMeta: roomClient.isActive
+          ? {
+              code: roomClient.code,
+              clientId: roomClient.clientId,
+              role: roomClient.role,
+              slotIndex: roomClient.slotIndex,
+              lanIp: roomClient.lanIp,
+              port: roomClient.port,
+            }
+          : null,
+        engineState: engine ? engine.exportState() : null,
+        remoteSnapshot: roomClient.isGuest ? remoteSnapshot : null,
+        logs: engine ? engine.logs.slice(0, 120) : persistedLogs.slice(0, 120),
+      };
+      localStorage.setItem(PERSIST_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+  if (immediate) {
+    clearTimeout(saveStateTimer);
+    doSave();
+    return;
+  }
+  clearTimeout(saveStateTimer);
+  saveStateTimer = setTimeout(doSave, 120);
+}
+
+window.addEventListener('beforeunload', () => savePersistedState(true));
 
 // Tự động khởi động nhạc nền & loa thoại ngay khi mở web; nếu trình duyệt tạm treo thì tự resume sớm nhất
 function tryAutoStartAudio() {
@@ -779,9 +826,11 @@ function setupLobbyEvents() {
     }
     engine = null;
     remoteSnapshot = null;
+    persistedLogs = [];
     $('#game-screen').classList.remove('active');
     $('#lobby-screen').classList.add('active');
     renderLobbyPlayers();
+    savePersistedState(true);
   });
 
   $('#btn-start-game').addEventListener('click', () => {
@@ -912,10 +961,12 @@ function buildSnapshotFromEngine() {
     phase: engine.phase,
     isBusy: engine.isBusy,
     gameOver: engine.gameOver,
+    startTime: engine.startTime,
     tradeoffLocked: engine.tradeoffLocked,
     tradeoffProgress: engine.getTradeoffResetProgress(),
     khivanCount: engine.khivanDeck.length,
     cohoiCount: engine.cohoiDeck.length,
+    logs: engine.logs.slice(0, 100),
     players: engine.players.map((p) => ({
       id: p.id,
       name: p.name,
@@ -944,16 +995,20 @@ function broadcastSnapshot() {
 function enterRemoteGameFromSnapshot(snap) {
   if (!snap) return;
   remoteSnapshot = snap;
-  if (!$('#game-screen').classList.contains('active')) {
+  const justEntered = !$('#game-screen').classList.contains('active');
+  if (justEntered) {
     $('#lobby-screen').classList.remove('active');
     $('#game-screen').classList.add('active');
-    $('#event-log').innerHTML = '';
     applySeason(snap.season || lobbyState.season);
     buildBoardDOM();
     dice3D.setCount(snap.diceCount || 2);
-    selectTile(0);
+    selectTile(selectedTileId || 0);
+  }
+  if (Array.isArray(snap.logs) && (justEntered || persistedLogs.length === 0)) {
+    renderFullLogs(snap.logs);
   }
   renderAll();
+  savePersistedState();
 }
 
 function askRemotePrompt(player, kind, payload, fallbackValue, timeoutMs = 0) {
@@ -1015,9 +1070,11 @@ function setupRoomRealtimeHandlers() {
     stopTimers();
     engine = null;
     remoteSnapshot = null;
+    persistedLogs = [];
     $('#game-screen').classList.remove('active');
     $('#lobby-screen').classList.add('active');
     renderLobbyPlayers();
+    savePersistedState(true);
   });
 
   roomClient.on('kicked', ({ reason }) => {
@@ -1177,6 +1234,82 @@ function setupRoomRealtimeHandlers() {
   });
 }
 
+function createEngineHooks() {
+  return {
+    onStateChange: () => {
+      renderAll();
+      broadcastSnapshot();
+      savePersistedState();
+    },
+    onLog: (entry) => {
+      appendLog(entry);
+      if (roomClient.isHost) roomClient.sendState('fx', { kind: 'log', entry });
+    },
+    onToast: (msg, type) => {
+      showToast(msg, type);
+      if (roomClient.isHost) roomClient.sendState('fx', { kind: 'toast', msg, type });
+    },
+    onSound: (name, arg) => {
+      playSoundHook(name, arg);
+      if (roomClient.isHost) roomClient.sendState('fx', { kind: 'sound', name, arg });
+    },
+    onCelebrate: (type) => {
+      const cx = window.innerWidth * 0.5;
+      const cy = window.innerHeight * 0.45;
+      weatherFX.spawnBurst(cx, cy, type, 34);
+      if (roomClient.isHost) roomClient.sendState('fx', { kind: 'celebrate', type });
+    },
+    onMoneyEffect: (playerId, delta) => {
+      spawnFloatingMoney(delta);
+      if (roomClient.isHost) roomClient.sendState('fx', { kind: 'money', delta });
+    },
+    onTurnStart: (player) => handleTurnStart(player),
+    onStopTimer: () => stopAfkTimer(),
+    onDiceRoll: async (values, special) => {
+      if (roomClient.isHost) roomClient.sendState('fx', { kind: 'diceRoll', values, special });
+      $('#dice-result-label').textContent = 'Đang tung xúc xắc...';
+      await dice3D.rollTo(values, special);
+      const sum = values.reduce((a, b) => a + b, 0);
+      $('#dice-result-label').textContent = special
+        ? `⭐ ${values.join(' + ')} = ${sum} (TỔ HỢP ĐẶC BIỆT!)`
+        : `🎲 Tổng điểm: ${values.join(' + ')} = ${sum}`;
+    },
+    onShowCard: (player, card) => {
+      if (roomClient.isHost) roomClient.sendState('fx', { kind: 'card', player: { name: player.name, token: player.token }, card });
+      return showCardModal(player, card);
+    },
+    onAskBuyProperty: (player, tile) =>
+      player.remoteClientId
+        ? askRemotePrompt(player, 'buy', { player: { name: player.name, money: player.money }, tile }, false)
+        : showBuyPropertyModal(player, tile),
+    onAskBuildHouses: (player, tile, st, maxCanBuild) =>
+      player.remoteClientId
+        ? askRemotePrompt(player, 'build', { player: { name: player.name, money: player.money }, tile, st: { ...st }, maxCanBuild }, 0)
+        : showBuildModal(player, tile, st, maxCanBuild),
+    onAskTradeoff: (player, maxSteps) =>
+      player.remoteClientId
+        ? askRemotePrompt(player, 'tradeoff', { player: { name: player.name, pos: player.pos }, maxSteps }, 0, 11500)
+        : showTradeoffModal(player, maxSteps),
+    onAskTakeover: (challenger, owner, tile, info) =>
+      challenger.remoteClientId
+        ? askRemotePrompt(challenger, 'takeover', { challenger: { name: challenger.name }, owner: { name: owner.name }, tile, info }, 'skip')
+        : showTakeoverModal(challenger, owner, tile, info),
+    onAskOwnerDirectSale: (owner, challenger, tile, price) =>
+      owner.remoteClientId
+        ? askRemotePrompt(owner, 'direct_sale', { owner: { name: owner.name }, challenger: { name: challenger.name }, tile, price }, false)
+        : showOwnerDirectSaleModal(owner, challenger, tile, price),
+    onRunAuctionModal: (owner, tile, startPrice, bidders, eng) => showAuctionModal(owner, tile, startPrice, bidders, eng),
+    onRequireLiquidation: (player, reason, eng) =>
+      player.remoteClientId
+        ? askRemotePrompt(player, 'liquidate', { playerId: player.id, reason }, true)
+        : showAssetManagerModal(player, { forced: true, reason, eng }),
+    onGameOver: (rankings, mode) => {
+      if (roomClient.isHost) roomClient.sendState('game_over', { rankings, mode });
+      showGameOverModal(rankings, mode);
+    },
+  };
+}
+
 // ==================== BẮT ĐẦU TRẬN ĐẤU ====================
 function startNewMatch() {
   // Chỉ lấy người chơi thật (Tại máy hoặc Online đã tham gia), bỏ qua các slot Mở mời còn trống
@@ -1203,6 +1336,7 @@ function startNewMatch() {
   $('#lobby-screen').classList.remove('active');
   $('#game-screen').classList.add('active');
   $('#event-log').innerHTML = '';
+  persistedLogs = [];
 
   applySeason(lobbyState.season);
   buildBoardDOM();
@@ -1218,83 +1352,13 @@ function startNewMatch() {
       timeLimitMinutes: lobbyState.timeLimitMinutes,
       players: chosenPlayers,
     },
-    {
-      onStateChange: () => {
-        renderAll();
-        broadcastSnapshot();
-      },
-      onLog: (entry) => {
-        appendLog(entry);
-        if (roomClient.isHost) roomClient.sendState('fx', { kind: 'log', entry });
-      },
-      onToast: (msg, type) => {
-        showToast(msg, type);
-        if (roomClient.isHost) roomClient.sendState('fx', { kind: 'toast', msg, type });
-      },
-      onSound: (name, arg) => {
-        playSoundHook(name, arg);
-        if (roomClient.isHost) roomClient.sendState('fx', { kind: 'sound', name, arg });
-      },
-      onCelebrate: (type) => {
-        const cx = window.innerWidth * 0.5;
-        const cy = window.innerHeight * 0.45;
-        weatherFX.spawnBurst(cx, cy, type, 34);
-        if (roomClient.isHost) roomClient.sendState('fx', { kind: 'celebrate', type });
-      },
-      onMoneyEffect: (playerId, delta) => {
-        spawnFloatingMoney(delta);
-        if (roomClient.isHost) roomClient.sendState('fx', { kind: 'money', delta });
-      },
-      onTurnStart: (player) => handleTurnStart(player),
-      onStopTimer: () => stopAfkTimer(),
-      onDiceRoll: async (values, special) => {
-        if (roomClient.isHost) roomClient.sendState('fx', { kind: 'diceRoll', values, special });
-        $('#dice-result-label').textContent = 'Đang tung xúc xắc...';
-        await dice3D.rollTo(values, special);
-        const sum = values.reduce((a, b) => a + b, 0);
-        $('#dice-result-label').textContent = special
-          ? `⭐ ${values.join(' + ')} = ${sum} (TỔ HỢP ĐẶC BIỆT!)`
-          : `🎲 Tổng điểm: ${values.join(' + ')} = ${sum}`;
-      },
-      onShowCard: (player, card) => {
-        if (roomClient.isHost) roomClient.sendState('fx', { kind: 'card', player: { name: player.name, token: player.token }, card });
-        return showCardModal(player, card);
-      },
-      onAskBuyProperty: (player, tile) =>
-        player.remoteClientId
-          ? askRemotePrompt(player, 'buy', { player: { name: player.name, money: player.money }, tile }, false)
-          : showBuyPropertyModal(player, tile),
-      onAskBuildHouses: (player, tile, st, maxCanBuild) =>
-        player.remoteClientId
-          ? askRemotePrompt(player, 'build', { player: { name: player.name, money: player.money }, tile, st: { ...st }, maxCanBuild }, 0)
-          : showBuildModal(player, tile, st, maxCanBuild),
-      onAskTradeoff: (player, maxSteps) =>
-        player.remoteClientId
-          ? askRemotePrompt(player, 'tradeoff', { player: { name: player.name, pos: player.pos }, maxSteps }, 0, 11500)
-          : showTradeoffModal(player, maxSteps),
-      onAskTakeover: (challenger, owner, tile, info) =>
-        challenger.remoteClientId
-          ? askRemotePrompt(challenger, 'takeover', { challenger: { name: challenger.name }, owner: { name: owner.name }, tile, info }, 'skip')
-          : showTakeoverModal(challenger, owner, tile, info),
-      onAskOwnerDirectSale: (owner, challenger, tile, price) =>
-        owner.remoteClientId
-          ? askRemotePrompt(owner, 'direct_sale', { owner: { name: owner.name }, challenger: { name: challenger.name }, tile, price }, false)
-          : showOwnerDirectSaleModal(owner, challenger, tile, price),
-      onRunAuctionModal: (owner, tile, startPrice, bidders, eng) => showAuctionModal(owner, tile, startPrice, bidders, eng),
-      onRequireLiquidation: (player, reason, eng) =>
-        player.remoteClientId
-          ? askRemotePrompt(player, 'liquidate', { playerId: player.id, reason }, true)
-          : showAssetManagerModal(player, { forced: true, reason, eng }),
-      onGameOver: (rankings, mode) => {
-        if (roomClient.isHost) roomClient.sendState('game_over', { rankings, mode });
-        showGameOverModal(rankings, mode);
-      },
-    }
+    createEngineHooks()
   );
 
   startMatchClock();
   selectTile(0);
   engine.startGame();
+  savePersistedState(true);
 }
 
 function playSoundHook(name, arg) {
@@ -2241,13 +2305,30 @@ function showGameOverModal(rankings, mode) {
 }
 
 // ==================== LOG, TOAST & HIỆU ỨNG TIỀN BAY ====================
+function renderFullLogs(logs) {
+  const box = $('#event-log');
+  if (!box) return;
+  box.innerHTML = '';
+  const list = Array.isArray(logs) ? logs.slice(0, 100) : [];
+  persistedLogs = [...list];
+  list.forEach((entry) => {
+    const div = document.createElement('div');
+    div.className = `log-item ${entry.type || 'info'}`;
+    div.textContent = `[L${entry.turn}] ${entry.message}`;
+    box.appendChild(div);
+  });
+}
+
 function appendLog(entry) {
+  persistedLogs.unshift(entry);
+  if (persistedLogs.length > 120) persistedLogs.pop();
   const box = $('#event-log');
   const div = document.createElement('div');
   div.className = `log-item ${entry.type || 'info'}`;
   div.textContent = `[L${entry.turn}] ${entry.message}`;
   box.prepend(div);
-  while (box.children.length > 80) box.lastChild.remove();
+  while (box.children.length > 100) box.lastChild.remove();
+  savePersistedState();
 }
 
 function showToast(msg, type = 'info') {
@@ -2270,6 +2351,87 @@ function spawnFloatingMoney(delta) {
   setTimeout(() => el.remove(), 1400);
 }
 
+// ==================== KHÔI PHỤC TRẠNG THÁI SAU KHI REFRESH (F5) ====================
+async function restorePersistedState() {
+  let saved = null;
+  try {
+    const raw = localStorage.getItem(PERSIST_KEY);
+    if (!raw) return;
+    saved = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!saved || Date.now() - (saved.savedAt || 0) > 12 * 60 * 60 * 1000) return;
+
+  // Nếu mở từ link mời phòng khác -> không ghi đè link mời mới
+  const urlRoom = new URLSearchParams(window.location.search).get('room');
+  if (urlRoom && saved.roomMeta?.code && urlRoom.toUpperCase() !== saved.roomMeta.code) {
+    return;
+  }
+
+  if (saved.lobbyState) {
+    applyRemoteLobby(saved.lobbyState);
+  }
+  if (saved.season) {
+    applySeason(saved.season);
+  }
+  selectedTileId = Number(saved.selectedTileId || 0);
+
+  // 1. Khôi phục vai trò Khách (Guest)
+  if (saved.roomMeta?.role === 'guest' && saved.roomMeta.code) {
+    const myName = saved.lobbyState?.players?.[saved.roomMeta.slotIndex]?.name || 'Người chơi';
+    try {
+      const res = await roomClient.joinRoom(saved.roomMeta.code, myName);
+      applyRemoteLobby(res.room.lobby);
+      if (saved.screen === 'game' || res.snapshot) {
+        const snap = res.snapshot || saved.remoteSnapshot;
+        if (snap) {
+          enterRemoteGameFromSnapshot(snap);
+          renderFullLogs(snap.logs?.length ? snap.logs : saved.logs);
+          showToast(`🔄 Đã khôi phục ván đấu & nhật ký phòng ${roomClient.code}!`, 'special');
+        }
+      } else {
+        renderLobbyPlayers();
+      }
+      return;
+    } catch {
+      // Nếu phòng đã đóng trên server -> hiển thị lại Lobby gọn gàng
+      renderLobbyPlayers();
+      return;
+    }
+  }
+
+  // 2. Khôi phục vai trò Chủ phòng (Host)
+  if (saved.roomMeta?.role === 'host' && saved.roomMeta.code) {
+    roomClient.attachExistingHost(saved.roomMeta);
+    await roomClient.updateLobby(lobbyState, saved.screen === 'game');
+  }
+
+  // 3. Khôi phục bàn cờ & nhật ký (cho cả Local và Host)
+  if (saved.screen === 'game' && saved.engineState) {
+    $('#lobby-screen').classList.remove('active');
+    $('#game-screen').classList.add('active');
+    applySeason(saved.season || lobbyState.season);
+    buildBoardDOM();
+    dice3D.setCount(saved.engineState.config?.diceCount || lobbyState.diceCount);
+
+    engine = new GameEngine(saved.engineState.config, createEngineHooks());
+    engine.importState(saved.engineState);
+
+    renderFullLogs(engine.logs.length ? engine.logs : saved.logs);
+    startMatchClock();
+    selectTile(selectedTileId);
+    renderAll();
+    broadcastSnapshot();
+    if (!engine.gameOver) {
+      handleTurnStart(engine.currentPlayer);
+    }
+    showToast('🔄 Đã khôi phục nguyên vẹn ván đấu & nhật ký!', 'special');
+  } else {
+    renderLobbyPlayers();
+  }
+}
+
 // ==================== KHỞI CHẠY ====================
 renderLobbyPlayers();
 setupLobbyEvents();
@@ -2277,3 +2439,4 @@ applySeason('spring');
 syncVoiceButtons();
 tryAutoStartAudio();
 voiceChat.initMic({ silentError: false });
+restorePersistedState();
