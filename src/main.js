@@ -190,15 +190,21 @@ function renderLobbyPlayers() {
   list.innerHTML = '';
   $('#player-count-display').textContent = lobbyState.playerCount;
   const isGuest = roomClient.isGuest;
+  const isOnlineRoom = roomClient.isActive;
 
+  let joinedCount = 0;
   for (let i = 0; i < lobbyState.playerCount; i++) {
     const p = lobbyState.players[i];
+    const isEmptyOpenSlot = isOnlineRoom && i > 0 && p.mode === 'open' && !p.remoteClientId;
+    if (isEmptyOpenSlot) continue; // Khi tạo phòng Online, chỉ hiển thị những người thật đã vào phòng
+
+    joinedCount++;
     const isMe = isGuest && i === roomClient.slotIndex;
     const canEditName = isGuest ? isMe : !p.remoteClientId;
 
     let badgeText = '👤 Tại máy';
     let badgeClass = '';
-    if (i === 0 && roomClient.isActive) {
+    if (i === 0 && isOnlineRoom) {
       badgeText = '👑 Chủ phòng';
       badgeClass = 'is-online';
     } else if (p.remoteClientId) {
@@ -214,11 +220,38 @@ function renderLobbyPlayers() {
     row.innerHTML = `
       <div class="lp-token" style="background:${p.color}" title="${p.label}">${p.token}</div>
       <input class="lp-name" type="text" maxlength="16" value="${p.name}" data-idx="${i}" aria-label="Tên người chơi ${i + 1}" ${canEditName ? '' : 'disabled'} />
-      <button type="button" class="lp-bot-toggle ${badgeClass}" data-idx="${i}" ${isGuest || i === 0 ? 'disabled' : ''} title="Nhấn để chuyển: Người tại máy / Mở mời người khác">
+      <button type="button" class="lp-bot-toggle ${badgeClass}" data-idx="${i}" ${isGuest || i === 0 ? 'disabled' : ''} title="${p.remoteClientId ? 'Nhấn để mời người này ra khỏi phòng' : 'Nhấn để xóa / mở mời Online'}">
         ${badgeText}
       </button>
     `;
     list.appendChild(row);
+  }
+
+  // Khi đang ở phòng Online và còn chỗ trống -> hiện dòng chờ gọn gàng thay vì hiện tên người giả
+  if (isOnlineRoom && joinedCount < lobbyState.playerCount) {
+    const waitingRow = document.createElement('div');
+    waitingRow.className = 'lobby-player-row';
+    waitingRow.style.justifyContent = 'space-between';
+    waitingRow.style.opacity = '0.82';
+    waitingRow.style.borderStyle = 'dashed';
+    waitingRow.innerHTML = `
+      <span style="font-size:12px;color:var(--text-muted);font-weight:700;">
+        ⏳ Đang chờ người chơi khác tham gia... (${joinedCount}/${lobbyState.playerCount})
+      </span>
+      ${!isGuest ? `<button type="button" id="btn-add-local-in-room" class="lp-bot-toggle">+ Tại máy</button>` : ''}
+    `;
+    list.appendChild(waitingRow);
+
+    $('#btn-add-local-in-room')?.addEventListener('click', () => {
+      soundEngine.playClick();
+      const emptyIdx = lobbyState.players.findIndex((pl, idx) => idx > 0 && idx < lobbyState.playerCount && pl.mode === 'open' && !pl.remoteClientId);
+      if (emptyIdx >= 0) {
+        lobbyState.players[emptyIdx].mode = 'human';
+        lobbyState.players[emptyIdx].isBot = false;
+        renderLobbyPlayers();
+        syncLobbyToRoom();
+      }
+    });
   }
 
   let nameSyncTimer = null;
@@ -348,7 +381,12 @@ function setupLobbyEvents() {
     if (roomClient.isGuest) return;
     soundEngine.playClick();
     if (lobbyState.playerCount < 10) {
+      const newIdx = lobbyState.playerCount;
       lobbyState.playerCount++;
+      if (roomClient.isHost && !lobbyState.players[newIdx].remoteClientId) {
+        lobbyState.players[newIdx].mode = 'open';
+        lobbyState.players[newIdx].isBot = false;
+      }
       renderLobbyPlayers();
       syncLobbyToRoom();
     }
@@ -383,17 +421,15 @@ function setupLobbyEvents() {
   // ===== SỰ KIỆN PHÒNG CHƠI ONLINE / LAN =====
   $('#btn-create-room')?.addEventListener('click', async () => {
     soundEngine.playClick();
-    // Tự động mở sẵn các slot chưa phải chủ phòng sang chế độ 'open' (tối thiểu 1 slot mở)
-    const hasOpen = lobbyState.players.slice(1, lobbyState.playerCount).some((p) => p.mode === 'open');
-    if (!hasOpen) {
-      for (let i = 1; i < lobbyState.playerCount; i++) {
-        lobbyState.players[i].mode = 'open';
-        lobbyState.players[i].isBot = false;
-      }
+    // Khi tạo phòng Online: chỉ giữ Chủ phòng ở vị trí 0, toàn bộ vị trí còn lại để trống chờ người khác tham gia
+    for (let i = 1; i < lobbyState.players.length; i++) {
+      lobbyState.players[i].mode = 'open';
+      lobbyState.players[i].isBot = false;
+      lobbyState.players[i].remoteClientId = null;
     }
     try {
       await roomClient.createRoom(lobbyState, lobbyState.players[0].name);
-      showToast(`🌐 Đã tạo phòng ${roomClient.code}! Gửi mã hoặc link cho bạn bè.`, 'special');
+      showToast(`🌐 Đã tạo phòng ${roomClient.code}! Đang chờ người chơi khác tham gia.`, 'special');
       renderLobbyPlayers();
     } catch (err) {
       showToast(err.message, 'danger');
