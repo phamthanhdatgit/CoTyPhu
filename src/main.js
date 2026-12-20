@@ -447,8 +447,13 @@ function setupLobbyEvents() {
     try {
       const res = await roomClient.joinRoom(code, name);
       applyRemoteLobby(res.room.lobby);
-      showToast(`🟢 Đã tham gia phòng ${roomClient.code} (vị trí #${res.slotIndex + 1})!`, 'good');
-      renderLobbyPlayers();
+      if (res.reconnected && res.snapshot) {
+        enterRemoteGameFromSnapshot(res.snapshot);
+        showToast(`🟢 Đã kết nối lại phòng ${roomClient.code} và tiếp tục ván đấu!`, 'special');
+      } else {
+        showToast(`🟢 Đã tham gia phòng ${roomClient.code} (vị trí #${res.slotIndex + 1})!`, 'good');
+        renderLobbyPlayers();
+      }
     } catch (err) {
       showToast(err.message, 'danger');
     }
@@ -480,11 +485,16 @@ function setupLobbyEvents() {
 
   setupRoomRealtimeHandlers();
 
-  // Nếu mở từ link mời ?room=XXXXXX -> tự điền sẵn mã phòng
+  // Nếu mở từ link mời ?room=XXXXXX -> tự điền sẵn mã phòng (và tên cũ nếu từng vào phòng này)
   const urlRoom = new URLSearchParams(window.location.search).get('room');
   if (urlRoom) {
+    const cleanCode = urlRoom.toUpperCase();
     const inp = $('#join-code-input');
-    if (inp) inp.value = urlRoom.toUpperCase();
+    if (inp) inp.value = cleanCode;
+    const saved = roomClient._getSavedSession(cleanCode);
+    if (saved?.name && $('#join-name-input')) {
+      $('#join-name-input').value = saved.name;
+    }
     $('#join-name-input')?.focus();
   }
 
@@ -799,10 +809,40 @@ function broadcastSnapshot() {
   }
 }
 
-function askRemotePrompt(player, kind, payload, fallbackValue) {
+function enterRemoteGameFromSnapshot(snap) {
+  if (!snap) return;
+  remoteSnapshot = snap;
+  if (!$('#game-screen').classList.contains('active')) {
+    $('#lobby-screen').classList.remove('active');
+    $('#game-screen').classList.add('active');
+    $('#event-log').innerHTML = '';
+    applySeason(snap.season || lobbyState.season);
+    buildBoardDOM();
+    dice3D.setCount(snap.diceCount || 2);
+    selectTile(0);
+  }
+  renderAll();
+}
+
+function askRemotePrompt(player, kind, payload, fallbackValue, timeoutMs = 0) {
   return new Promise((resolve) => {
     const promptId = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    pendingPrompts.set(promptId, { resolve, targetClientId: player.remoteClientId, fallbackValue });
+    let timer = null;
+    const finish = (val) => {
+      if (timer) clearTimeout(timer);
+      if (!pendingPrompts.has(promptId)) return;
+      pendingPrompts.delete(promptId);
+      resolve(val);
+    };
+
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        roomClient.sendState('prompt_close', { promptId, targetClientId: player.remoteClientId });
+        finish(fallbackValue);
+      }, timeoutMs);
+    }
+
+    pendingPrompts.set(promptId, { resolve: finish, targetClientId: player.remoteClientId, fallbackValue });
     showToast(`⏳ Đang chờ ${player.name} (Online) quyết định...`, 'info');
     roomClient.sendState('prompt', {
       promptId,
@@ -814,9 +854,12 @@ function askRemotePrompt(player, kind, payload, fallbackValue) {
 }
 
 function setupRoomRealtimeHandlers() {
-  roomClient.on('connected', ({ room }) => {
+  roomClient.on('connected', ({ room, snapshot }) => {
     if (room?.members) {
       voiceChat.syncPeers(room.members.map((m) => m.clientId));
+    }
+    if (roomClient.isGuest && snapshot) {
+      enterRemoteGameFromSnapshot(snapshot);
     }
   });
 
@@ -852,44 +895,48 @@ function setupRoomRealtimeHandlers() {
     renderLobbyPlayers();
   });
 
-  // Khi người chơi Online rời phòng giữa trận -> cho người đó rời ván & trả đất về Ngân hàng (không dùng Bot AI)
-  roomClient.on('member_left', ({ clientId, slotIndex, name }) => {
-    showToast(`⚠️ ${name || 'Người chơi'} đã rời phòng.`, 'warn');
+  // Người chơi bị văng giữa trận -> GIỮ NGUYÊN vị trí & tài sản để họ bấm link / nhập mã phòng vào lại tiếp tục!
+  roomClient.on('member_disconnected', ({ clientId, name }) => {
+    showToast(`🟡 ${name || 'Người chơi'} tạm mất kết nối — có thể vào lại phòng để tiếp tục!`, 'warn');
     voiceChat.removePeer(clientId);
     if (roomClient.isHost && engine) {
-      const p = engine.players.find((pl) => pl.remoteClientId === clientId) || engine.players[slotIndex];
-      if (!p || p.bankrupt) return;
-      p.remoteClientId = null;
+      engine.addLog(`🟡 ${name || 'Người chơi'} tạm mất kết nối (vẫn giữ chỗ để vào lại phòng).`, 'warn');
+      // Giải phóng modal đang chờ (nếu có) để ván đấu không bị treo trong lúc chờ họ quay lại
       for (const [pid, item] of pendingPrompts.entries()) {
         if (item.targetClientId === clientId) {
-          pendingPrompts.delete(pid);
           item.resolve(item.fallbackValue);
         }
-      }
-      engine.declareBankruptcy(p, null, 0);
-      engine.addLog(`🚪 ${p.name} đã rời khỏi ván đấu — toàn bộ tài sản trả về Ngân hàng.`, 'warn');
-      if (engine.currentPlayer.id === p.id && !engine.gameOver) {
-        engine.endTurn();
       }
       broadcastSnapshot();
       renderAll();
     }
   });
 
+  // Người chơi bị văng đã kết nối lại thành công -> phát ngay snapshot mới nhất
+  roomClient.on('member_reconnected', ({ name }) => {
+    showToast(`🟢 ${name || 'Người chơi'} đã vào lại phòng và tiếp tục ván đấu!`, 'good');
+    if (roomClient.isHost && engine) {
+      engine.addLog(`🟢 ${name || 'Người chơi'} đã kết nối lại vào ván đấu!`, 'good');
+      broadcastSnapshot();
+      renderAll();
+    }
+  });
+
+  roomClient.on('member_left', ({ clientId, name }) => {
+    showToast(`⚠️ ${name || 'Người chơi'} đã rời phòng.`, 'warn');
+    voiceChat.removePeer(clientId);
+  });
+
   // Guest nhận snapshot bàn cờ từ Host
   roomClient.on('snapshot', (snap) => {
     if (!roomClient.isGuest || !snap) return;
-    remoteSnapshot = snap;
-    if (!$('#game-screen').classList.contains('active')) {
-      $('#lobby-screen').classList.remove('active');
-      $('#game-screen').classList.add('active');
-      $('#event-log').innerHTML = '';
-      applySeason(snap.season || lobbyState.season);
-      buildBoardDOM();
-      dice3D.setCount(snap.diceCount || 2);
-      selectTile(0);
+    enterRemoteGameFromSnapshot(snap);
+  });
+
+  roomClient.on('prompt_close', ({ targetClientId }) => {
+    if (roomClient.isGuest && targetClientId === roomClient.clientId) {
+      closeModal();
     }
-    renderAll();
   });
 
   // Guest nhận hiệu ứng SFX / Xúc xắc / Toast / Log / Thẻ bài / Đổi mùa
@@ -1070,7 +1117,7 @@ function startNewMatch() {
           : showBuildModal(player, tile, st, maxCanBuild),
       onAskTradeoff: (player, maxSteps) =>
         player.remoteClientId
-          ? askRemotePrompt(player, 'tradeoff', { player: { name: player.name, pos: player.pos }, maxSteps }, 0)
+          ? askRemotePrompt(player, 'tradeoff', { player: { name: player.name, pos: player.pos }, maxSteps }, 0, 11500)
           : showTradeoffModal(player, maxSteps),
       onAskTakeover: (challenger, owner, tile, info) =>
         challenger.remoteClientId
@@ -1641,6 +1688,17 @@ function showBuildModal(player, tile, st, maxCanBuild) {
 function showTradeoffModal(player, maxSteps) {
   return new Promise((resolve) => {
     let chosen = 1;
+    let remaining = 10;
+    let resolved = false;
+
+    const finish = (val) => {
+      if (resolved) return;
+      resolved = true;
+      clearInterval(timer);
+      closeModal();
+      resolve(val);
+    };
+
     const renderPreview = () => {
       const targetId = (player.pos + chosen) % 56;
       const t = BOARD_TILES[targetId];
@@ -1657,14 +1715,14 @@ function showTradeoffModal(player, maxSteps) {
       <div class="modal-title">⚡ Ô Đánh đổi — Kiểm soát vị trí đáp đất</div>
       <div class="modal-sub">
         Trả <b>$3,000</b> để chọn chính xác số bước tiến (1 – ${maxSteps}).<br/>
-        <i>Lưu ý: Không nhận thưởng $3,000 nếu đi qua Trạm XP; cả 2 ô Đánh đổi sẽ khóa chung sau khi dùng.</i>
+        <i>Tự động bỏ qua sau <strong id="tr-countdown" style="color:var(--accent)">10s</strong> nếu không chọn. Không nhận $3,000 nếu qua Trạm XP; khóa chung cả 2 ô sau khi dùng.</i>
       </div>
       <div style="margin:14px 0;">
         <input id="tr-slider" type="range" min="1" max="${maxSteps}" value="1" style="width:100%;accent-color:var(--accent);" />
         <div id="tr-preview" style="margin-top:8px;padding:10px;border-radius:10px;background:rgba(128,128,128,0.12);font-size:13px;text-align:center;"></div>
       </div>
       <div class="modal-actions">
-        <button type="button" id="m-cancel" class="btn btn-ghost">Từ chối</button>
+        <button type="button" id="m-cancel" class="btn btn-ghost">Từ chối (10s)</button>
         <button type="button" id="m-go" class="btn btn-primary">Trả $3,000 & Di chuyển</button>
       </div>
     `);
@@ -1673,8 +1731,21 @@ function showTradeoffModal(player, maxSteps) {
       chosen = Number(e.target.value);
       renderPreview();
     });
-    $('#m-cancel').addEventListener('click', () => { soundEngine.playClick(); closeModal(); resolve(0); });
-    $('#m-go').addEventListener('click', () => { soundEngine.playClick(); closeModal(); resolve(chosen); });
+    $('#m-cancel').addEventListener('click', () => { soundEngine.playClick(); finish(0); });
+    $('#m-go').addEventListener('click', () => { soundEngine.playClick(); finish(chosen); });
+
+    const timer = setInterval(() => {
+      remaining--;
+      const cdEl = $('#tr-countdown');
+      const cancelBtn = $('#m-cancel');
+      if (cdEl) cdEl.textContent = `${Math.max(0, remaining)}s`;
+      if (cancelBtn) cancelBtn.textContent = `Từ chối (${Math.max(0, remaining)}s)`;
+      if (remaining <= 3 && remaining > 0) soundEngine.playTick();
+      if (remaining <= 0) {
+        showToast('⏱️ Hết 10s — tự động bỏ qua ô Đánh đổi.', 'info');
+        finish(0);
+      }
+    }, 1000);
   });
 }
 

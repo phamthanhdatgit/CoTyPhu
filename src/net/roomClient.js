@@ -62,12 +62,35 @@ export class RoomClient {
     return json.room;
   }
 
+  _getSavedSession(code) {
+    try {
+      const raw = localStorage.getItem('cotyphu_room_session');
+      if (!raw) return null;
+      const s = JSON.parse(raw);
+      return s && s.code === code ? s : null;
+    } catch {
+      return null;
+    }
+  }
+
+  _saveSession(code, clientId, name) {
+    try {
+      localStorage.setItem('cotyphu_room_session', JSON.stringify({ code, clientId, name }));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
   async joinRoom(code, name) {
     const clean = String(code || '').trim().toUpperCase();
+    const saved = this._getSavedSession(clean);
     const res = await fetch(`/api/rooms/${encodeURIComponent(clean)}/join`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({
+        name,
+        previousClientId: saved?.clientId || '',
+      }),
     });
     const json = await this._parseJSON(res, 'Không thể tham gia phòng.');
 
@@ -77,6 +100,7 @@ export class RoomClient {
     this.slotIndex = json.slotIndex;
     this.lanIp = json.room.lanIp || 'localhost';
     this.port = json.room.port || 3000;
+    this._saveSession(this.code, this.clientId, name);
     this._connectSSE();
     return json;
   }
@@ -161,6 +185,8 @@ export class RoomClient {
       'room_closed',
       'kicked',
       'member_left',
+      'member_disconnected',
+      'member_reconnected',
       'snapshot',
       'fx',
       'prompt',
