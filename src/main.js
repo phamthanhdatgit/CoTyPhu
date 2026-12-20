@@ -317,8 +317,13 @@ function renderLobbyPlayers() {
         slot.mode = nextMode;
         slot.isBot = false;
 
-        // Nếu chuyển sang Mở mời mà chưa tạo phòng thì tự động tạo phòng luôn!
+        // Nếu chuyển sang Mở mời mà chưa tạo phòng thì tự động mở tất cả slot khác & tạo phòng luôn!
         if (nextMode === 'open' && !roomClient.isActive) {
+          for (let j = 1; j < lobbyState.players.length; j++) {
+            lobbyState.players[j].mode = 'open';
+            lobbyState.players[j].isBot = false;
+            lobbyState.players[j].remoteClientId = null;
+          }
           try {
             await roomClient.createRoom(lobbyState, lobbyState.players[0].name);
             showToast(`🌐 Đã tự động mở phòng ${roomClient.code} để người khác tham gia!`, 'special');
@@ -436,14 +441,37 @@ function setupLobbyEvents() {
     }
   });
 
-  $('#btn-join-room')?.addEventListener('click', async () => {
+  const extractRoomCode = (raw) => {
+    const text = String(raw || '').trim();
+    if (!text) return '';
+    // Nếu người dùng dán nguyên đường link có ?room=XXXXXX -> tự tách lấy mã phòng
+    const urlMatch = text.match(/[?&]room=([A-Za-z0-9]{4,8})/i);
+    if (urlMatch) return urlMatch[1].toUpperCase();
+    // Lọc bỏ khoảng trắng & ký tự thừa
+    return text.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8);
+  };
+
+  const triggerJoinRoom = async () => {
     soundEngine.playClick();
-    const code = $('#join-code-input')?.value.trim().toUpperCase();
+    const errBox = $('#mp-join-error');
+    const showJoinErr = (msg) => {
+      if (errBox) {
+        errBox.textContent = msg;
+        errBox.style.display = msg ? 'block' : 'none';
+      }
+      if (msg) showToast(msg, 'danger');
+    };
+
+    const rawCode = $('#join-code-input')?.value || '';
+    const code = extractRoomCode(rawCode);
+    if ($('#join-code-input') && code) $('#join-code-input').value = code;
+
     const name = $('#join-name-input')?.value.trim() || 'Người chơi';
     if (!code || code.length < 4) {
-      showToast('Vui lòng nhập Mã phòng hợp lệ!', 'warn');
+      showJoinErr('Vui lòng nhập Mã phòng hợp lệ (6 ký tự, ví dụ: ABC123)!');
       return;
     }
+    showJoinErr('');
     try {
       const res = await roomClient.joinRoom(code, name);
       applyRemoteLobby(res.room.lobby);
@@ -455,8 +483,16 @@ function setupLobbyEvents() {
         renderLobbyPlayers();
       }
     } catch (err) {
-      showToast(err.message, 'danger');
+      showJoinErr(err.message || 'Không thể tham gia phòng.');
     }
+  };
+
+  $('#btn-join-room')?.addEventListener('click', triggerJoinRoom);
+  $('#join-code-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') triggerJoinRoom();
+  });
+  $('#join-name-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') triggerJoinRoom();
   });
 
   $('#btn-copy-invite')?.addEventListener('click', async () => {
