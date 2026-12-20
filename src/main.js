@@ -89,6 +89,11 @@ let engine = null;
 let remoteSnapshot = null; // dùng khi là người tham gia (Guest)
 let persistedLogs = [];    // lưu toàn bộ nhật ký hiện tại (dùng cho cả Local, Host & Guest)
 let pendingPrompts = new Map(); // host chờ trả lời modal từ guest
+let snapshotSeq = 0;
+let lastAppliedSeq = 0;
+let lastDiceRollId = 0;
+let lastShownDiceRollId = 0;
+let lastDiceWasSpecial = false;
 let selectedTileId = 0;
 let afkInterval = null;
 let afkRemaining = 0;
@@ -639,6 +644,24 @@ function setupLobbyEvents() {
     }
   }, 25000);
 
+  // Kênh đồng bộ dự phòng cho Khách (mỗi 1.8s + ngay khi quay lại tab / có mạng lại) -> CHỐNG ĐƠ 100%!
+  const syncGuestNow = async () => {
+    if (!roomClient.isGuest || !roomClient.isActive) return;
+    const data = await roomClient.fetchSync(lastAppliedSeq);
+    if (!data) return;
+    if (data.changed && data.snapshot) {
+      enterRemoteGameFromSnapshot(data.snapshot);
+    } else if (data.room && !data.started && $('#lobby-screen')?.classList.contains('active')) {
+      applyRemoteLobby(data.room.lobby);
+      renderLobbyPlayers();
+    }
+  };
+  setInterval(syncGuestNow, 1800);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) syncGuestNow();
+  });
+  window.addEventListener('online', syncGuestNow);
+
   // Nếu mở từ link mời ?room=XXXXXX -> hiện ngay hộp thoại vào phòng 1 chạm giữa màn hình!
   const urlRoom = new URLSearchParams(window.location.search).get('room');
   if (urlRoom) {
@@ -953,7 +976,9 @@ function applyRemoteLobby(remoteLobby) {
 
 function buildSnapshotFromEngine() {
   if (!engine) return null;
+  snapshotSeq += 1;
   return {
+    seq: snapshotSeq,
     season: lobbyState.season,
     diceCount: engine.config.diceCount,
     turnNumber: engine.turnNumber,
@@ -962,6 +987,9 @@ function buildSnapshotFromEngine() {
     isBusy: engine.isBusy,
     gameOver: engine.gameOver,
     startTime: engine.startTime,
+    lastDiceValues: [...engine.lastDiceValues],
+    lastDiceSpecial: lastDiceWasSpecial,
+    lastDiceRollId,
     tradeoffLocked: engine.tradeoffLocked,
     tradeoffProgress: engine.getTradeoffResetProgress(),
     khivanCount: engine.khivanDeck.length,
@@ -994,6 +1022,10 @@ function broadcastSnapshot() {
 
 function enterRemoteGameFromSnapshot(snap) {
   if (!snap) return;
+  // Chống gói cũ đến trễ ghi đè trạng thái mới
+  if (snap.seq && snap.seq < lastAppliedSeq) return;
+  if (snap.seq) lastAppliedSeq = snap.seq;
+
   remoteSnapshot = snap;
   const justEntered = !$('#game-screen').classList.contains('active');
   if (justEntered) {
@@ -1003,10 +1035,30 @@ function enterRemoteGameFromSnapshot(snap) {
     buildBoardDOM();
     dice3D.setCount(snap.diceCount || 2);
     selectTile(selectedTileId || 0);
+  } else if (snap.season && snap.season !== lobbyState.season) {
+    applySeason(snap.season);
   }
-  if (Array.isArray(snap.logs) && (justEntered || persistedLogs.length === 0)) {
-    renderFullLogs(snap.logs);
+
+  // Nếu SSE lỡ mất gói diceRoll -> đồng bộ lại kết quả xúc xắc 3D ngay từ snapshot
+  if (snap.lastDiceRollId && snap.lastDiceRollId > lastShownDiceRollId && Array.isArray(snap.lastDiceValues)) {
+    lastShownDiceRollId = snap.lastDiceRollId;
+    const vals = snap.lastDiceValues;
+    const sum = vals.reduce((a, b) => a + b, 0);
+    dice3D.rollTo(vals, Boolean(snap.lastDiceSpecial));
+    $('#dice-result-label').textContent = snap.lastDiceSpecial
+      ? `⭐ ${vals.join(' + ')} = ${sum} (TỔ HỢP ĐẶC BIỆT!)`
+      : `🎲 Tổng điểm: ${vals.join(' + ')} = ${sum}`;
   }
+
+  // Đồng bộ đầy đủ nhật ký nếu có dòng mới chưa nhận qua SSE
+  if (Array.isArray(snap.logs) && snap.logs.length > 0) {
+    const newestRemoteId = snap.logs[0]?.id;
+    const newestLocalId = persistedLogs[0]?.id;
+    if (justEntered || newestRemoteId !== newestLocalId || persistedLogs.length < snap.logs.length) {
+      renderFullLogs(snap.logs);
+    }
+  }
+
   renderAll();
   savePersistedState();
 }
@@ -1159,6 +1211,7 @@ function setupRoomRealtimeHandlers() {
     if (fx.kind === 'money') spawnFloatingMoney(fx.delta);
     if (fx.kind === 'celebrate') weatherFX.spawnBurst(window.innerWidth * 0.5, window.innerHeight * 0.45, fx.type, 34);
     if (fx.kind === 'diceRoll') {
+      if (fx.rollId) lastShownDiceRollId = Math.max(lastShownDiceRollId, fx.rollId);
       $('#dice-result-label').textContent = 'Đang tung xúc xắc...';
       await dice3D.rollTo(fx.values, fx.special);
       const sum = fx.values.reduce((a, b) => a + b, 0);
@@ -1266,7 +1319,9 @@ function createEngineHooks() {
     onTurnStart: (player) => handleTurnStart(player),
     onStopTimer: () => stopAfkTimer(),
     onDiceRoll: async (values, special) => {
-      if (roomClient.isHost) roomClient.sendState('fx', { kind: 'diceRoll', values, special });
+      lastDiceRollId += 1;
+      lastDiceWasSpecial = Boolean(special);
+      if (roomClient.isHost) roomClient.sendState('fx', { kind: 'diceRoll', values, special, rollId: lastDiceRollId });
       $('#dice-result-label').textContent = 'Đang tung xúc xắc...';
       await dice3D.rollTo(values, special);
       const sum = values.reduce((a, b) => a + b, 0);

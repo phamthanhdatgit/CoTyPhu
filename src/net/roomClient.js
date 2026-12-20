@@ -196,6 +196,17 @@ export class RoomClient {
     this._connectSSE();
   }
 
+  async fetchSync(sinceSeq = 0) {
+    if (!this.isActive) return null;
+    try {
+      const res = await fetch(`/api/rooms/${this.code}/sync?since=${encodeURIComponent(sinceSeq)}`, { cache: 'no-store' });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
+  }
+
   disconnect() {
     if (this.eventSource) {
       this.eventSource.close();

@@ -190,6 +190,27 @@ const server = http.createServer(async (req, res) => {
       return sendJSON(res, 200, { room: publicRoomSummary(room) });
     }
 
+    // GET /api/rooms/:code/sync?since=0 -> Đồng bộ dự phòng chống đơ khi SSE bị chậm hoặc rớt ngầm
+    if (req.method === 'GET' && sub === 'sync') {
+      const since = Number(parsedUrl.searchParams.get('since') || 0);
+      const snap = room.lastSnapshot;
+      const currentSeq = Number(snap?.seq || 0);
+      if (snap && currentSeq > since) {
+        return sendJSON(res, 200, {
+          changed: true,
+          seq: currentSeq,
+          snapshot: snap,
+          room: publicRoomSummary(room),
+        });
+      }
+      return sendJSON(res, 200, {
+        changed: false,
+        seq: currentSeq,
+        started: room.started,
+        room: publicRoomSummary(room),
+      });
+    }
+
     // POST /api/rooms/:code/join -> người khác tham gia phòng (hoặc người bị văng vào lại ván đang chơi)
     if (req.method === 'POST' && sub === 'join') {
       try {
@@ -361,10 +382,14 @@ const server = http.createServer(async (req, res) => {
           return sendJSON(res, 403, { error: 'Chỉ chủ phòng mới được phát trạng thái.' });
         }
         if (body.event === 'snapshot') {
-          room.lastSnapshot = body.payload;
+          const prevSeq = Number(room.lastSnapshot?.seq || 0);
+          const nextSeq = Number(body.payload?.seq || prevSeq + 1);
+          if (nextSeq >= prevSeq) {
+            room.lastSnapshot = { ...body.payload, seq: nextSeq };
+          }
           room.started = true;
         }
-        broadcast(room, body.event || 'snapshot', body.payload, { excludeClientId: room.hostClientId });
+        broadcast(room, body.event || 'snapshot', body.event === 'snapshot' ? room.lastSnapshot : body.payload, { excludeClientId: room.hostClientId });
         return sendJSON(res, 200, { ok: true });
       } catch (err) {
         return sendJSON(res, 400, { error: err.message });
@@ -492,6 +517,7 @@ const server = http.createServer(async (req, res) => {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform',
         Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
       });
       const member = room.members.get(clientId);
       if (member) member.disconnected = false;
@@ -504,7 +530,7 @@ const server = http.createServer(async (req, res) => {
         } catch {
           clearInterval(keepAlive);
         }
-      }, 20000);
+      }, 12000);
 
       req.on('close', () => {
         clearInterval(keepAlive);
