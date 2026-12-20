@@ -76,11 +76,11 @@ const lobbyState = {
   afkSeconds: 25,
   endMode: 'survival',
   timeLimitMinutes: 60,
-  players: PLAYER_PRESETS.map((p, idx) => ({
+  players: PLAYER_PRESETS.map((p) => ({
     ...p,
     name: p.defaultName,
-    mode: idx === 0 ? 'human' : 'bot', // 'human' | 'bot' | 'open'
-    isBot: idx >= 1,
+    mode: 'human', // 'human' | 'open' (không có Bot AI)
+    isBot: false,
     remoteClientId: null,
   })),
 };
@@ -207,9 +207,6 @@ function renderLobbyPlayers() {
     } else if (p.mode === 'open') {
       badgeText = '🌐 Mở mời';
       badgeClass = 'is-open';
-    } else if (p.mode === 'bot' || p.isBot) {
-      badgeText = '🤖 Bot AI';
-      badgeClass = 'is-bot';
     }
 
     const row = document.createElement('div');
@@ -217,7 +214,7 @@ function renderLobbyPlayers() {
     row.innerHTML = `
       <div class="lp-token" style="background:${p.color}" title="${p.label}">${p.token}</div>
       <input class="lp-name" type="text" maxlength="16" value="${p.name}" data-idx="${i}" aria-label="Tên người chơi ${i + 1}" ${canEditName ? '' : 'disabled'} />
-      <button type="button" class="lp-bot-toggle ${badgeClass}" data-idx="${i}" ${isGuest || (i === 0 && roomClient.isActive) ? 'disabled' : ''} title="Nhấn để chuyển: Tại máy / Bot AI / Mở mời người khác">
+      <button type="button" class="lp-bot-toggle ${badgeClass}" data-idx="${i}" ${isGuest || i === 0 ? 'disabled' : ''} title="Nhấn để chuyển: Người tại máy / Mở mời người khác">
         ${badgeText}
       </button>
     `;
@@ -282,11 +279,10 @@ function renderLobbyPlayers() {
           return;
         }
 
-        // Xoay vòng 3 chế độ: human -> bot -> open (với slot 0 chỉ human/bot khi chơi local)
-        const order = idx === 0 ? ['human', 'bot'] : ['human', 'bot', 'open'];
-        const nextMode = order[(order.indexOf(slot.mode) + 1) % order.length];
+        // Chuyển đổi 2 chế độ: Người tại máy <-> Mở mời Online (không dùng Bot AI)
+        const nextMode = slot.mode === 'open' ? 'human' : 'open';
         slot.mode = nextMode;
-        slot.isBot = nextMode === 'bot';
+        slot.isBot = false;
 
         // Nếu chuyển sang Mở mời mà chưa tạo phòng thì tự động tạo phòng luôn!
         if (nextMode === 'open' && !roomClient.isActive) {
@@ -437,12 +433,10 @@ function setupLobbyEvents() {
     soundEngine.playClick();
     voiceChat.disconnectAllPeers();
     await roomClient.leaveRoom();
-    lobbyState.players.forEach((p, idx) => {
+    lobbyState.players.forEach((p) => {
       p.remoteClientId = null;
-      if (p.mode === 'open') {
-        p.mode = idx === 0 ? 'human' : 'bot';
-        p.isBot = idx >= 1;
-      }
+      p.mode = 'human';
+      p.isBot = false;
     });
     renderLobbyPlayers();
     showToast('Đã rời / đóng phòng Online.', 'info');
@@ -822,24 +816,24 @@ function setupRoomRealtimeHandlers() {
     renderLobbyPlayers();
   });
 
-  // Khi người chơi Online rời phòng giữa trận -> Host tự chuyển thành Bot AI để không kẹt lượt
+  // Khi người chơi Online rời phòng giữa trận -> cho người đó rời ván & trả đất về Ngân hàng (không dùng Bot AI)
   roomClient.on('member_left', ({ clientId, slotIndex, name }) => {
     showToast(`⚠️ ${name || 'Người chơi'} đã rời phòng.`, 'warn');
     voiceChat.removePeer(clientId);
-    if (roomClient.isHost && engine && engine.players[slotIndex]) {
-      const p = engine.players[slotIndex];
+    if (roomClient.isHost && engine) {
+      const p = engine.players.find((pl) => pl.remoteClientId === clientId) || engine.players[slotIndex];
+      if (!p || p.bankrupt) return;
       p.remoteClientId = null;
-      p.isBot = true;
-      engine.addLog(`🤖 ${p.name} đã thoát — Bot AI tạm tiếp quản để tiếp tục ván đấu.`, 'warn');
-      // Giải phóng mọi modal đang chờ của người này
       for (const [pid, item] of pendingPrompts.entries()) {
         if (item.targetClientId === clientId) {
           pendingPrompts.delete(pid);
           item.resolve(item.fallbackValue);
         }
       }
-      if (engine.currentPlayer.id === slotIndex && engine.phase === 'WAITING_ROLL' && !engine.isBusy) {
-        engine.runBotTurnStart(p);
+      engine.declareBankruptcy(p, null, 0);
+      engine.addLog(`🚪 ${p.name} đã rời khỏi ván đấu — toàn bộ tài sản trả về Ngân hàng.`, 'warn');
+      if (engine.currentPlayer.id === p.id && !engine.gameOver) {
+        engine.endTurn();
       }
       broadcastSnapshot();
       renderAll();
@@ -922,41 +916,49 @@ function setupRoomRealtimeHandlers() {
       return;
     }
 
+    const actor = engine.players.find((pl) => pl.remoteClientId === clientId);
+    const actorId = actor ? actor.id : slotIndex;
+
     // Quản lý tài sản (bán nhà / cầm đất / chuộc đất) của chính người chơi đó
     if (action === 'sell_house') {
-      engine.sellHouse(slotIndex, data.tileId);
+      engine.sellHouse(actorId, data.tileId);
       return;
     }
     if (action === 'mortgage') {
-      engine.mortgageProperty(slotIndex, data.tileId);
+      engine.mortgageProperty(actorId, data.tileId);
       return;
     }
     if (action === 'redeem') {
-      engine.redeemProperty(slotIndex, data.tileId);
+      engine.redeemProperty(actorId, data.tileId);
       return;
     }
 
     // Các hành động chỉ hợp lệ khi đúng lượt của Guest
-    if (engine.currentPlayer.id !== slotIndex) return;
+    if (engine.currentPlayer.id !== actorId) return;
     if (action === 'roll') engine.rollDice(false);
-    if (action === 'jail_card') engine.useJailFreeCard(slotIndex);
-    if (action === 'jail_bail') engine.payJailBail(slotIndex);
+    if (action === 'jail_card') engine.useJailFreeCard(actorId);
+    if (action === 'jail_bail') engine.payJailBail(actorId);
   });
 }
 
 // ==================== BẮT ĐẦU TRẬN ĐẤU ====================
 function startNewMatch() {
-  const chosenPlayers = lobbyState.players.slice(0, lobbyState.playerCount).map((p) => {
-    // Nếu slot đang Mở mời nhưng chưa có người online vào -> tự động điền Bot AI để đủ người chơi
-    const unfilledOpen = p.mode === 'open' && !p.remoteClientId;
-    return {
+  // Chỉ lấy người chơi thật (Tại máy hoặc Online đã tham gia), bỏ qua các slot Mở mời còn trống
+  const chosenPlayers = lobbyState.players
+    .slice(0, lobbyState.playerCount)
+    .filter((p) => !(p.mode === 'open' && !p.remoteClientId))
+    .map((p) => ({
       name: p.name,
       color: p.color,
       token: p.token,
-      isBot: unfilledOpen ? true : Boolean(p.isBot && !p.remoteClientId),
+      isBot: false,
       remoteClientId: p.remoteClientId || null,
-    };
-  });
+    }));
+
+  if (chosenPlayers.length < 3) {
+    showToast('⚠️ Cần ít nhất 3 người chơi (Tại máy hoặc Online đã vào phòng) để bắt đầu!', 'warn');
+    return;
+  }
 
   if (roomClient.isHost) {
     roomClient.updateLobby(lobbyState, true);
@@ -1213,10 +1215,15 @@ function renderAll() {
   $('#tb-sub').textContent = `Vòng ${cur.laps} • ${fmt(cur.money)} • ${BOARD_TILES[cur.pos].name}`;
 
   // Phân quyền điều khiển nút theo vai trò (Local / Host / Guest)
+  const myGuestPlayer = roomClient.isGuest
+    ? view.players.find((pl) => pl.remoteClientId === roomClient.clientId)
+    : null;
+  const myGuestId = myGuestPlayer ? myGuestPlayer.id : roomClient.slotIndex;
+
   let canControlNow = false;
   if (!view.gameOver && !cur.isBot && view.phase === 'WAITING_ROLL' && !view.isBusy) {
     if (roomClient.isGuest) {
-      canControlNow = cur.id === roomClient.slotIndex;
+      canControlNow = cur.id === myGuestId;
     } else {
       // Host/Local điều khiển mọi người chơi tại máy (không phải remoteClientId)
       canControlNow = !cur.remoteClientId;
@@ -1226,7 +1233,7 @@ function renderAll() {
   $('#btn-roll').disabled = !canControlNow;
   if (!canControlNow && !view.gameOver && cur.remoteClientId && !roomClient.isGuest) {
     $('#btn-roll').textContent = `⏳ Đang chờ ${cur.name} đổ...`;
-  } else if (!canControlNow && roomClient.isGuest && cur.id !== roomClient.slotIndex) {
+  } else if (!canControlNow && roomClient.isGuest && cur.id !== myGuestId) {
     $('#btn-roll').textContent = `⏳ Lượt của ${cur.name}...`;
   } else {
     $('#btn-roll').textContent = cur.inJail ? '🎲 ĐỔ XÚC XẮC THỬ RA TÙ' : '🎲 ĐỔ XÚC XẮC';
