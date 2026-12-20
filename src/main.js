@@ -551,17 +551,83 @@ function setupLobbyEvents() {
 
   setupRoomRealtimeHandlers();
 
-  // Nếu mở từ link mời ?room=XXXXXX -> tự điền sẵn mã phòng (và tên cũ nếu từng vào phòng này)
+  // Danh sách phòng đang mở trên cùng server (tự làm mới mỗi 6 giây ở Lobby để 2 máy thấy nhau ngay)
+  const refreshOpenRooms = async () => {
+    const box = $('#mp-open-rooms');
+    if (!box || roomClient.isActive || !$('#lobby-screen')?.classList.contains('active')) return;
+    try {
+      const res = await fetch('/api/rooms', { cache: 'no-store' });
+      if (!res.ok) return;
+      const { rooms } = await res.json();
+      if (!Array.isArray(rooms) || rooms.length === 0) {
+        box.innerHTML = '';
+        return;
+      }
+      box.innerHTML = rooms
+        .map(
+          (r) => `
+          <button type="button" class="lp-bot-toggle is-open quick-join-room" data-code="${r.code}" title="Bấm để vào phòng ${r.code}">
+            🟢 Phòng <b>${r.code}</b> • ${r.hostName} (${r.joined}/${r.max})
+          </button>
+        `
+        )
+        .join('');
+      box.querySelectorAll('.quick-join-room').forEach((b) => {
+        b.addEventListener('click', () => {
+          if ($('#join-code-input')) $('#join-code-input').value = b.dataset.code;
+          triggerJoinRoom();
+        });
+      });
+    } catch {
+      // ignore network blips
+    }
+  };
+  refreshOpenRooms();
+  setInterval(refreshOpenRooms, 6000);
+
+  // Heartbeat mỗi 25s cho Chủ phòng: nếu Render vừa restart thì tự khôi phục đúng mã phòng cũ
+  setInterval(() => {
+    if (roomClient.isHost && $('#lobby-screen')?.classList.contains('active')) {
+      roomClient.updateLobby(lobbyState);
+    }
+  }, 25000);
+
+  // Nếu mở từ link mời ?room=XXXXXX -> hiện ngay hộp thoại vào phòng 1 chạm giữa màn hình!
   const urlRoom = new URLSearchParams(window.location.search).get('room');
   if (urlRoom) {
-    const cleanCode = urlRoom.toUpperCase();
+    const cleanCode = extractRoomCode(urlRoom);
     const inp = $('#join-code-input');
     if (inp) inp.value = cleanCode;
     const saved = roomClient._getSavedSession(cleanCode);
-    if (saved?.name && $('#join-name-input')) {
-      $('#join-name-input').value = saved.name;
+    const defaultGuestName = saved?.name || '';
+    if (defaultGuestName && $('#join-name-input')) {
+      $('#join-name-input').value = defaultGuestName;
     }
-    $('#join-name-input')?.focus();
+    if (cleanCode.length >= 4) {
+      openModal(`
+        <div class="modal-title">🔑 Bạn được mời vào phòng ${cleanCode}</div>
+        <div class="modal-sub">Nhập tên của bạn rồi bấm <b>Vào phòng ngay</b> để tham gia cùng mọi người!</div>
+        <div style="margin:12px 0;">
+          <input id="modal-invite-name" class="mp-input" style="width:100%;padding:11px 12px;font-size:14px;" type="text" maxlength="16" placeholder="Nhập tên của bạn..." value="${defaultGuestName}" />
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="mi-cancel" class="btn btn-ghost">Để sau</button>
+          <button type="button" id="mi-join" class="btn btn-success">🚀 Vào phòng ngay</button>
+        </div>
+      `);
+      const nameField = $('#modal-invite-name');
+      setTimeout(() => nameField?.focus(), 80);
+      const doJoinFromModal = () => {
+        const nm = nameField?.value.trim() || 'Người chơi';
+        if ($('#join-name-input')) $('#join-name-input').value = nm;
+        if ($('#join-code-input')) $('#join-code-input').value = cleanCode;
+        closeModal();
+        triggerJoinRoom();
+      };
+      $('#mi-cancel')?.addEventListener('click', () => { soundEngine.playClick(); closeModal(); });
+      $('#mi-join')?.addEventListener('click', doJoinFromModal);
+      nameField?.addEventListener('keydown', (e) => { if (e.key === 'Enter') doJoinFromModal(); });
+    }
   }
 
   const syncAudioButtons = () => {
