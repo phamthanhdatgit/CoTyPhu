@@ -182,6 +182,11 @@ function renderMultiplayerBar() {
 
 function renderLobbyPlayers() {
   const list = $('#lobby-player-list');
+  // Ghi nhớ ô input đang gõ (nếu có) để không bị mất focus khi có người khác vào phòng
+  const activeEl = document.activeElement;
+  const focusedIdx = activeEl && activeEl.classList?.contains('lp-name') ? Number(activeEl.dataset.idx) : -1;
+  const cursorPos = focusedIdx >= 0 ? activeEl.selectionStart : null;
+
   list.innerHTML = '';
   $('#player-count-display').textContent = lobbyState.playerCount;
   const isGuest = roomClient.isGuest;
@@ -189,6 +194,8 @@ function renderLobbyPlayers() {
   for (let i = 0; i < lobbyState.playerCount; i++) {
     const p = lobbyState.players[i];
     const isMe = isGuest && i === roomClient.slotIndex;
+    const canEditName = isGuest ? isMe : !p.remoteClientId;
+
     let badgeText = '👤 Tại máy';
     let badgeClass = '';
     if (i === 0 && roomClient.isActive) {
@@ -209,7 +216,7 @@ function renderLobbyPlayers() {
     row.className = 'lobby-player-row';
     row.innerHTML = `
       <div class="lp-token" style="background:${p.color}" title="${p.label}">${p.token}</div>
-      <input class="lp-name" type="text" maxlength="16" value="${p.name}" data-idx="${i}" aria-label="Tên người chơi ${i + 1}" ${isGuest || p.remoteClientId ? 'disabled' : ''} />
+      <input class="lp-name" type="text" maxlength="16" value="${p.name}" data-idx="${i}" aria-label="Tên người chơi ${i + 1}" ${canEditName ? '' : 'disabled'} />
       <button type="button" class="lp-bot-toggle ${badgeClass}" data-idx="${i}" ${isGuest || (i === 0 && roomClient.isActive) ? 'disabled' : ''} title="Nhấn để chuyển: Tại máy / Bot AI / Mở mời người khác">
         ${badgeText}
       </button>
@@ -217,15 +224,46 @@ function renderLobbyPlayers() {
     list.appendChild(row);
   }
 
-  if (!isGuest) {
-    list.querySelectorAll('.lp-name').forEach((inp) => {
-      inp.addEventListener('input', (e) => {
-        const idx = Number(e.target.dataset.idx);
-        lobbyState.players[idx].name = e.target.value.trim() || PLAYER_PRESETS[idx].defaultName;
-        syncLobbyToRoom();
-      });
+  let nameSyncTimer = null;
+  list.querySelectorAll('.lp-name').forEach((inp) => {
+    if (inp.disabled) return;
+    inp.addEventListener('input', (e) => {
+      const idx = Number(e.target.dataset.idx);
+      const val = e.target.value;
+      lobbyState.players[idx].name = val.trim() || PLAYER_PRESETS[idx].defaultName;
+      clearTimeout(nameSyncTimer);
+      nameSyncTimer = setTimeout(() => {
+        if (roomClient.isGuest) {
+          roomClient.renameSelf(lobbyState.players[idx].name);
+        } else {
+          syncLobbyToRoom();
+        }
+      }, 300);
     });
+    inp.addEventListener('blur', (e) => {
+      const idx = Number(e.target.dataset.idx);
+      const clean = e.target.value.trim() || PLAYER_PRESETS[idx].defaultName;
+      e.target.value = clean;
+      lobbyState.players[idx].name = clean;
+      if (roomClient.isGuest) {
+        roomClient.renameSelf(clean);
+      } else {
+        syncLobbyToRoom();
+      }
+    });
+  });
 
+  if (focusedIdx >= 0) {
+    const restored = list.querySelector(`.lp-name[data-idx="${focusedIdx}"]`);
+    if (restored && !restored.disabled) {
+      restored.focus();
+      if (cursorPos !== null) {
+        try { restored.setSelectionRange(cursorPos, cursorPos); } catch {}
+      }
+    }
+  }
+
+  if (!isGuest) {
     list.querySelectorAll('.lp-bot-toggle').forEach((btn) => {
       btn.addEventListener('click', async (e) => {
         soundEngine.playClick();

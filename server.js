@@ -242,7 +242,29 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
-        broadcast(room, 'room_update', { room: publicRoomSummary(room) });
+        broadcast(room, 'room_update', { room: publicRoomSummary(room) }, { excludeClientId: room.hostClientId });
+        return sendJSON(res, 200, { ok: true, room: publicRoomSummary(room) });
+      } catch (err) {
+        return sendJSON(res, 400, { error: err.message });
+      }
+    }
+
+    // POST /api/rooms/:code/rename -> Khách (hoặc Chủ phòng) tự đổi tên của chính mình trong phòng
+    if (req.method === 'POST' && sub === 'rename') {
+      try {
+        const body = await readBody(req);
+        const member = room.members.get(body.clientId);
+        if (!member) {
+          return sendJSON(res, 403, { error: 'Bạn không thuộc phòng này.' });
+        }
+        const newName = String(body.name || '').trim().slice(0, 16);
+        if (!newName) {
+          return sendJSON(res, 400, { error: 'Tên không được để trống.' });
+        }
+        member.name = newName;
+        const sl = room.lobby?.players?.[member.slotIndex];
+        if (sl) sl.name = newName;
+        broadcast(room, 'room_update', { room: publicRoomSummary(room) }, { excludeClientId: body.clientId });
         return sendJSON(res, 200, { ok: true, room: publicRoomSummary(room) });
       } catch (err) {
         return sendJSON(res, 400, { error: err.message });

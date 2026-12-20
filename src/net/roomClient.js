@@ -90,6 +90,15 @@ export class RoomClient {
     }).catch(() => {});
   }
 
+  async renameSelf(name) {
+    if (!this.isActive) return;
+    await fetch(`/api/rooms/${this.code}/rename`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: this.clientId, name }),
+    }).catch(() => {});
+  }
+
   async sendState(event, payload) {
     if (!this.isActive || !this.isHost) return;
     await fetch(`/api/rooms/${this.code}/state`, {
