@@ -2007,7 +2007,7 @@ function showRemoteAssetManagerModal(playerId, { forced = false, reason = '' }) 
         `
         <div class="modal-title">${forced ? '⚠️ Thanh lý tài sản để trả nợ' : `💼 Tài sản của bạn — ${player.name}`}</div>
         <div class="modal-sub">
-          ${forced ? `Lý do: <b>${reason}</b>. Bán nhà hoặc cầm đất tới khi số dư ≥ $0.<br/>` : 'Bán nhà hoàn 100% • Cầm đất nhận 50% • Chuộc lại lãi 0%.<br/>'}
+          ${forced ? `Lý do: <b>${reason}</b>. Bán nhà hoặc cầm đất (trở về vô chủ) tới khi số dư ≥ $0.<br/>` : 'Bán nhà hoàn 100% • Cầm đất nhận 50% giá đất và đất trở về vô chủ để người khác có thể mua.<br/>'}
           Số dư hiện tại: <strong style="color:${player.money < 0 ? '#ef4444' : '#10b981'};font-size:15px">${fmt(player.money)}</strong>
         </div>
         <div class="asset-list">${rows}</div>
@@ -2205,21 +2205,18 @@ function showTradeoffModal(player, maxSteps) {
 function showTakeoverModal(challenger, owner, tile, info) {
   return new Promise((resolve) => {
     openModal(`
-      <div class="modal-title">🤝 Mua lại hoặc Đấu giá: ${tile.name}</div>
+      <div class="modal-title">🤝 Đề nghị mua lại: ${tile.name}</div>
       <div class="modal-sub">
-        Ô đất trống của <b>${owner.name}</b> chưa xây nhà! Bạn có thể mua lại để gom bộ màu:<br/>
-        • <b>Mua lại trực tiếp (2×)</b>: ${fmt(info.directPrice)} (cần chủ đất đồng ý)<br/>
-        • <b>Mở đấu giá công khai (1,5×)</b>: Khởi điểm ${fmt(info.auctionStart)}
+        Ô đất trống của <b>${owner.name}</b> chưa xây nhà! Bạn có thể đề nghị mua lại trực tiếp để gom bộ màu:<br/>
+        • <b>Mua lại trực tiếp (2×)</b>: ${fmt(info.directPrice)} (giao dịch thành công nếu chủ đất đồng ý)
       </div>
       <div class="modal-actions">
         <button type="button" id="m-skip" class="btn btn-ghost">Bỏ qua</button>
         <button type="button" id="m-direct" class="btn btn-primary" ${info.canDirect ? '' : 'disabled'}>Mua lại (${fmt(info.directPrice)})</button>
-        <button type="button" id="m-auction" class="btn btn-warning" ${info.anyCanAuction ? '' : 'disabled'}>🔨 Đấu giá (${fmt(info.auctionStart)})</button>
       </div>
     `);
     $('#m-skip').addEventListener('click', () => { soundEngine.playClick(); closeModal(); resolve('skip'); });
     $('#m-direct').addEventListener('click', () => { soundEngine.playClick(); closeModal(); resolve('direct'); });
-    $('#m-auction').addEventListener('click', () => { soundEngine.playClick(); closeModal(); resolve('auction'); });
   });
 }
 
@@ -2370,7 +2367,7 @@ function showAssetManagerModal(player, { forced = false, reason = '', eng }) {
         `
         <div class="modal-title">${forced ? '⚠️ Thanh lý tài sản để trả nợ' : `💼 Quản lý tài sản — ${player.name}`}</div>
         <div class="modal-sub">
-          ${forced ? `Lý do: <b>${reason}</b>. Bạn cần bán nhà (hoàn 100%) hoặc cầm đất trống cho tới khi số dư ≥ $0.<br/>` : 'Bán nhà hoàn 100% giá xây • Cầm đất nhận 50% • Chuộc lại lãi suất 0%.<br/>'}
+          ${forced ? `Lý do: <b>${reason}</b>. Bạn cần bán nhà (hoàn 100%) hoặc cầm đất trống (trở về vô chủ) cho tới khi số dư ≥ $0.<br/>` : 'Bán nhà hoàn 100% giá xây • Cầm đất nhận 50% giá đất và ô đất trở về trạng thái vô chủ để người khác có thể mua.<br/>'}
           Số dư hiện tại: <strong style="color:${player.money < 0 ? '#ef4444' : '#10b981'};font-size:15px">${fmt(player.money)}</strong>
         </div>
         <div class="asset-list">${rows}</div>
@@ -2416,7 +2413,8 @@ function showRulesModal() {
       <div>• <b>Lộ trình Mua & Xây</b>: Vòng 1 chưa được mua đất. Qua XP lần 1 mở khóa mua đất. Qua XP lần 2 mở khóa xây nhà (lần đầu xây tối đa 2 căn; các lần sau mỗi vòng đáp lại xây thêm 1 căn, tối đa 4 nhà → 1 Biệt thự). Đủ bộ màu: đất trống ×2, có nhà/BT ×1,5.</div>
       <div>• <b>Vô hiệu hóa tài sản khi ở tù</b>: Người đang ở tù không được thu bất kỳ tiền thuê nào.</div>
       <div>• <b>Ô Đánh đổi ($3,000)</b>: Tự chọn tiến 1–12 bước (2 XX) / 1–18 bước (3 XX), không nhận $3,000 qua XP; khóa chung cả 2 ô tới khi mọi người sống qua XP.</div>
-      <div>• <b>Mua lại (2×) & Đấu giá (1,5×)</b>: Khi đáp ô đất trống (0 nhà, chưa cầm) của đối thủ, có thể đề nghị mua lại 2× hoặc mở đấu giá công khai từ 1,5×.</div>
+      <div>• <b>Mua lại trực tiếp (2×)</b>: Khi đáp ô đất trống (0 nhà) của đối thủ, có thể đề nghị mua lại trực tiếp với giá 2× giá đất gốc (cần chủ đất đồng ý).</div>
+      <div>• <b>Cầm cố đất</b>: Bán nhà hoàn 100% giá xây; cầm cố đất trống nhận 50% giá đất và ô đất lập tức trở về trạng thái <b>vô chủ</b> để người chơi khác bước vào có thể mua.</div>
     </div>
     <div class="modal-actions">
       <button type="button" id="r-ok" class="btn btn-primary">Đã hiểu!</button>

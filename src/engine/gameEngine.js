@@ -631,18 +631,13 @@ export class GameEngine {
     }
   }
 
-  // ==================== MUA LẠI TRỰC TIẾP (2×) & ĐẤU GIÁ (1,5×) ====================
+  // ==================== MUA LẠI TRỰC TIẾP (2×) ====================
   async handleTakeoverOrAuction(challenger, owner, tile, st) {
     const directPrice = tile.price * 2;
-    const auctionStart = Math.round(tile.price * 1.5);
-
-    // Kiểm tra xem có ai đủ tiền tối thiểu để đấu giá hoặc mua lại không
-    const aliveOthers = this.getAlivePlayers().filter((p) => p.id !== owner.id);
-    const anyCanAuction = aliveOthers.some((p) => p.money >= auctionStart);
     const canDirect = challenger.money >= directPrice;
-    if (!canDirect && !anyCanAuction) return;
+    if (!canDirect) return;
 
-    const action = await this.askTakeoverChoice(challenger, owner, tile, { directPrice, auctionStart, canDirect, anyCanAuction });
+    const action = await this.askTakeoverChoice(challenger, owner, tile, { directPrice, canDirect });
 
     if (action === 'direct' && challenger.money >= directPrice) {
       const accepted = await this.askOwnerDirectSale(owner, challenger, tile, directPrice);
@@ -659,28 +654,6 @@ export class GameEngine {
         this.emitState();
       } else {
         this.addLog(`❌ ${owner.name} từ chối bán trực tiếp ${tile.name}.`, 'info');
-      }
-      return;
-    }
-
-    if (action === 'auction' && anyCanAuction) {
-      this.addLog(`🔨 ${challenger.name} mở ĐẤU GIÁ CÔNG KHAI ô ${tile.name} (khởi điểm $${auctionStart})!`, 'special');
-      const result = await this.runAuction(owner, tile, auctionStart);
-      if (result && result.winnerId !== null) {
-        const winner = this.players[result.winnerId];
-        winner.money -= result.bid;
-        owner.money += result.bid;
-        st.ownerId = winner.id;
-        st.lastBuiltLap = -1;
-        this.hooks.onSound?.('auctionWin');
-        this.hooks.onMoneyEffect?.(winner.id, -result.bid);
-        this.hooks.onMoneyEffect?.(owner.id, result.bid);
-        this.hooks.onCelebrate?.('gold');
-        this.addLog(`🔨 ${winner.name} thắng đấu giá ${tile.name} với giá $${result.bid} (thanh toán cho ${owner.name})!`, 'special');
-        this.hooks.onToast?.(`🔨 ${winner.name} thắng đấu giá ${tile.name} ($${result.bid})!`, 'special');
-        this.emitState();
-      } else {
-        this.addLog(`🔨 Phiên đấu giá ${tile.name} kết thúc không có người trả giá.`, 'info');
       }
     }
   }
@@ -980,12 +953,16 @@ export class GameEngine {
     const p = this.players[playerId];
     const st = this.tileStates[tileId];
     const tile = BOARD_TILES[tileId];
-    if (!p || st.ownerId !== playerId || st.mortgaged || st.houses > 0) return false;
-    st.mortgaged = true;
-    p.money += tile.mortgage; // Nhận 100% giá cầm
+    if (!p || st.ownerId !== playerId || st.houses > 0) return false;
+    // Đất đã cầm cố trở thành đất vô chủ để người chơi khác bước vào có thể mua
+    st.ownerId = null;
+    st.mortgaged = false;
+    st.houses = 0;
+    st.lastBuiltLap = -1;
+    p.money += tile.mortgage; // Nhận 100% giá cầm (50% giá đất)
     this.hooks.onSound?.('cashGain');
     this.hooks.onMoneyEffect?.(playerId, tile.mortgage);
-    this.addLog(`📜 ${p.name} cầm cố ${tile.name} (+$${tile.mortgage}).`, 'warn');
+    this.addLog(`📜 ${p.name} cầm cố ${tile.name} (+$${tile.mortgage}) — ô đất trở về VÔ CHỦ!`, 'warn');
     this.emitState();
     return true;
   }
@@ -1052,7 +1029,6 @@ export class GameEngine {
       await this.delay(450);
       const ownedInGroup = this.getGroupTileIds(tile.group).filter((id) => this.tileStates[id].ownerId === challenger.id).length;
       if (ownedInGroup > 0 && info.canDirect && challenger.money >= info.directPrice + 1000) return 'direct';
-      if (ownedInGroup > 0 && info.anyCanAuction && challenger.money >= info.auctionStart + 800) return 'auction';
       return 'skip';
     }
     return await this.hooks.onAskTakeover?.(challenger, owner, tile, info);
