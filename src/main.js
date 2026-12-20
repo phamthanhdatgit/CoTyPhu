@@ -5,7 +5,7 @@ import { WeatherFX } from './fx/weatherCanvas.js';
 import { Dice3DController } from './fx/dice3d.js';
 import { GameEngine } from './engine/gameEngine.js';
 import { RoomClient } from './net/roomClient.js';
-import { VoiceChatManager } from './net/voiceChat.js';
+import { P2PDataManager } from './net/voiceChat.js';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -16,16 +16,9 @@ const fmt = (n) => `$${Number(n).toLocaleString('en-US')}`;
 const weatherFX = new WeatherFX($('#weather-canvas'));
 const dice3D = new Dice3DController($('#dice-container'));
 const roomClient = new RoomClient();
-let activeSpeakingSet = new Set();
-const voiceChat = new VoiceChatManager(roomClient, {
-  onStatusChange: () => syncVoiceButtons(),
-  onSpeakingChange: (speakingSet) => {
-    activeSpeakingSet = speakingSet;
-    updateSpeakingVisuals(speakingSet);
-  },
+const voiceChat = new P2PDataManager(roomClient, {
   onP2PStatusChange: (openCount) => updateP2PBadge(openCount),
   onP2PMessage: (peerId, msg) => handleIncomingP2PMessage(peerId, msg),
-  onToast: (msg, type) => showToast(msg, type),
 });
 
 function updateP2PBadge(openCount) {
@@ -38,49 +31,6 @@ function updateP2PBadge(openCount) {
     badge.style.color = '#10b981';
     badge.style.borderColor = '#10b981';
   }
-}
-
-function syncVoiceButtons() {
-  const micOn = voiceChat.micEnabled && voiceChat.micReady;
-  const micText = !voiceChat.micEnabled ? '🔇 Mic: Tắt' : (voiceChat.micReady ? '🎙️ Mic: Bật' : '🎙️ Mic: Đang bật');
-  const spkText = voiceChat.speakerEnabled ? '🎧 Loa: Bật' : '🔇 Loa: Tắt';
-
-  const lMic = $('#lobby-mic-toggle');
-  const lSpk = $('#lobby-speaker-toggle');
-  const gMic = $('#btn-mic-toggle');
-  const gSpk = $('#btn-speaker-toggle');
-
-  if (lMic) {
-    lMic.textContent = micText;
-    lMic.classList.toggle('active', voiceChat.micEnabled);
-    lMic.title = voiceChat.micError || 'Bật/tắt Micro thoại';
-  }
-  if (lSpk) {
-    lSpk.textContent = spkText;
-    lSpk.classList.toggle('active', voiceChat.speakerEnabled);
-  }
-  if (gMic) {
-    gMic.textContent = voiceChat.micEnabled ? '🎙️' : '🔇';
-    gMic.classList.toggle('active', micOn || voiceChat.micEnabled);
-    gMic.title = voiceChat.micError || (voiceChat.micEnabled ? 'Micro đang bật (nhấn để tắt)' : 'Micro đang tắt (nhấn để bật)');
-  }
-  if (gSpk) {
-    gSpk.textContent = voiceChat.speakerEnabled ? '🎧' : '🔇';
-    gSpk.classList.toggle('active', voiceChat.speakerEnabled);
-    gSpk.title = voiceChat.speakerEnabled ? 'Loa thoại đang bật (nhấn để tắt)' : 'Loa thoại đang tắt (nhấn để bật)';
-  }
-}
-
-function updateSpeakingVisuals(speakingSet) {
-  const myId = roomClient.clientId || 'local';
-  const isMeSpeaking = speakingSet.has(myId) || speakingSet.has('local');
-  $('#lobby-mic-toggle')?.classList.toggle('speaking', isMeSpeaking);
-  $('#btn-mic-toggle')?.classList.toggle('speaking', isMeSpeaking);
-
-  $$('#players-sidebar .player-card').forEach((card) => {
-    const cid = card.dataset.clientId;
-    card.classList.toggle('is-speaking', Boolean(cid && speakingSet.has(cid)));
-  });
 }
 
 const lobbyState = {
@@ -159,13 +109,12 @@ function savePersistedState(immediate = false) {
 
 window.addEventListener('beforeunload', () => savePersistedState(true));
 
-// Tự động khởi động nhạc nền & loa thoại ngay khi mở web; nếu trình duyệt tạm treo thì tự resume sớm nhất
+// Tự động khởi động nhạc nền ngay khi mở web; nếu trình duyệt tạm treo thì tự resume sớm nhất
 function tryAutoStartAudio() {
   soundEngine.init();
   if (soundEngine.bgmEnabled && !soundEngine.bgmTimer) {
     soundEngine.startBGM(lobbyState.season);
   }
-  voiceChat.resumePlayback();
   if (soundEngine.ctx && soundEngine.ctx.state === 'running') {
     removeAudioUnlockListeners();
   }
@@ -769,23 +718,6 @@ function setupLobbyEvents() {
     $('#btn-bgm-toggle').classList.toggle('active', soundEngine.bgmEnabled);
     $('#btn-sfx-toggle').classList.toggle('active', soundEngine.sfxEnabled);
   };
-
-  $('#lobby-mic-toggle')?.addEventListener('click', async () => {
-    soundEngine.playClick();
-    await voiceChat.toggleMic();
-  });
-  $('#btn-mic-toggle')?.addEventListener('click', async () => {
-    soundEngine.playClick();
-    await voiceChat.toggleMic();
-  });
-  $('#lobby-speaker-toggle')?.addEventListener('click', () => {
-    soundEngine.playClick();
-    voiceChat.toggleSpeaker();
-  });
-  $('#btn-speaker-toggle')?.addEventListener('click', () => {
-    soundEngine.playClick();
-    voiceChat.toggleSpeaker();
-  });
 
   $('#lobby-bgm-toggle').addEventListener('click', () => {
     soundEngine.setBGMEnabled(!soundEngine.bgmEnabled);
@@ -1767,10 +1699,8 @@ function renderAll() {
       const isCur = p.id === cur.id && !view.gameOver;
       const ownedCount = view.tileStates.filter((s) => s.ownerId === p.id).length;
       const isMe = roomClient.isGuest && p.id === roomClient.slotIndex;
-      const peerCid = p.remoteClientId || (p.id === 0 && roomClient.isActive ? (roomClient.isHost ? roomClient.clientId : 'host') : '');
-      const isSpeaking = Boolean(peerCid && activeSpeakingSet.has(peerCid));
       return `
-        <div class="player-card ${isCur ? 'active-turn' : ''} ${p.bankrupt ? 'bankrupt' : ''} ${isSpeaking ? 'is-speaking' : ''}" data-client-id="${peerCid}">
+        <div class="player-card ${isCur ? 'active-turn' : ''} ${p.bankrupt ? 'bankrupt' : ''}">
           <div class="pc-avatar" style="background:${p.color}">${p.token}</div>
           <div class="pc-meta">
             <div class="pc-name-row">
@@ -2686,7 +2616,5 @@ async function restorePersistedState() {
 renderLobbyPlayers();
 setupLobbyEvents();
 applySeason('spring');
-syncVoiceButtons();
 tryAutoStartAudio();
-voiceChat.initMic({ silentError: false });
 restorePersistedState();
