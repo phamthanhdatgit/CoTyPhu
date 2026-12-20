@@ -1,5 +1,5 @@
 // Service Worker — Cờ Tỷ Phú Việt Nam: Phiên bản Bốn Mùa (PWA)
-const CACHE_NAME = 'cotyphu-bonmua-v2.4';
+const CACHE_NAME = 'cotyphu-bonmua-v2.5';
 const PRECACHE_URLS = [
   '/',
   '/index.html',

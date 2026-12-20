@@ -154,6 +154,7 @@ const server = http.createServer(async (req, res) => {
         started: false,
         lobby: body.lobby || {},
         lastSnapshot: null,
+        lastEngineState: null,
         members: new Map(),
         clients: new Map(),
         updatedAt: Date.now(),
@@ -218,21 +219,20 @@ const server = http.createServer(async (req, res) => {
         const guestName = String(body.name || '').trim().slice(0, 16);
         const prevId = String(body.previousClientId || '').trim();
 
-        // 1. Trường hợp phòng ĐÃ BẮT ĐẦU: cho phép người chơi bị văng vào lại đúng vị trí cũ
+        // 1. Trường hợp phòng ĐÃ BẮT ĐẦU: cho phép cả Chủ phòng lẫn Khách bị văng vào lại đúng vị trí cũ
         if (room.started) {
           let matchedMember = null;
 
-          // Khớp ưu tiên theo previousClientId đã lưu trên trình duyệt
+          // Khớp ưu tiên theo previousClientId đã lưu trên trình duyệt (kể cả Chủ phòng)
           if (prevId && room.members.has(prevId)) {
-            const m = room.members.get(prevId);
-            if (!m.isHost) matchedMember = m;
+            matchedMember = room.members.get(prevId);
           }
 
-          // Nếu đổi trình duyệt/tab mới: khớp theo tên người chơi đang bị rớt kết nối
+          // Nếu đổi trình duyệt/tab mới: khớp theo tên thành viên đang bị rớt kết nối (kể cả Chủ phòng)
           if (!matchedMember && guestName) {
             const lower = guestName.toLowerCase();
             for (const m of room.members.values()) {
-              if (!m.isHost && m.name.toLowerCase() === lower && !room.clients.has(m.clientId)) {
+              if (m.name.toLowerCase() === lower && !room.clients.has(m.clientId)) {
                 matchedMember = m;
                 break;
               }
@@ -246,7 +246,7 @@ const server = http.createServer(async (req, res) => {
           }
 
           matchedMember.disconnected = false;
-          broadcast(room, 'member_reconnected', {
+          broadcast(room, matchedMember.isHost ? 'host_reconnected' : 'member_reconnected', {
             clientId: matchedMember.clientId,
             slotIndex: matchedMember.slotIndex,
             name: matchedMember.name,
@@ -255,16 +255,18 @@ const server = http.createServer(async (req, res) => {
           return sendJSON(res, 200, {
             clientId: matchedMember.clientId,
             slotIndex: matchedMember.slotIndex,
+            isHost: Boolean(matchedMember.isHost),
             reconnected: true,
             room: publicRoomSummary(room),
             snapshot: room.lastSnapshot,
+            engineState: matchedMember.isHost ? room.lastEngineState : null,
           });
         }
 
-        // 2. Phòng chưa bắt đầu: nếu gửi previousClientId vẫn còn trong phòng -> giữ lại chỗ cũ
-        if (prevId && room.members.has(prevId) && !room.members.get(prevId).isHost) {
+        // 2. Phòng chưa bắt đầu: nếu gửi previousClientId vẫn còn trong phòng -> giữ lại chỗ cũ (kể cả Chủ phòng)
+        if (prevId && room.members.has(prevId)) {
           const existing = room.members.get(prevId);
-          if (guestName) {
+          if (guestName && !existing.isHost) {
             existing.name = guestName;
             const sl = room.lobby?.players?.[existing.slotIndex];
             if (sl) sl.name = guestName;
@@ -274,6 +276,7 @@ const server = http.createServer(async (req, res) => {
           return sendJSON(res, 200, {
             clientId: existing.clientId,
             slotIndex: existing.slotIndex,
+            isHost: Boolean(existing.isHost),
             reconnected: true,
             room: publicRoomSummary(room),
           });
@@ -387,6 +390,9 @@ const server = http.createServer(async (req, res) => {
           if (nextSeq >= prevSeq) {
             room.lastSnapshot = { ...body.payload, seq: nextSeq };
           }
+          if (body.engineState) {
+            room.lastEngineState = body.engineState;
+          }
           room.started = true;
         }
         broadcast(room, body.event || 'snapshot', body.event === 'snapshot' ? room.lastSnapshot : body.payload, { excludeClientId: room.hostClientId });
@@ -476,14 +482,22 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    // POST /api/rooms/:code/leave -> Rời phòng
+    // POST /api/rooms/:code/leave -> Rời phòng (CHỈ đóng phòng khi Chủ phòng bấm đóng phòng với explicitClose: true)
     if (req.method === 'POST' && sub === 'leave') {
       try {
         const body = await readBody(req);
         const cid = body.clientId;
         if (cid === room.hostClientId) {
-          broadcast(room, 'room_closed', { reason: 'Chủ phòng đã đóng phòng.' }, { excludeClientId: cid });
-          rooms.delete(code);
+          if (body.explicitClose === true) {
+            broadcast(room, 'room_closed', { reason: 'Chủ phòng đã đóng phòng.' }, { excludeClientId: cid });
+            rooms.delete(code);
+          } else {
+            // Chủ phòng chỉ tạm thoát/văng -> giữ nguyên phòng để quay lại!
+            const hm = room.members.get(cid);
+            if (hm) hm.disconnected = true;
+            room.clients.delete(cid);
+            broadcast(room, 'host_disconnected', { name: hm?.name || 'Chủ phòng' }, { excludeClientId: cid });
+          }
           return sendJSON(res, 200, { ok: true });
         }
         const member = room.members.get(cid);
@@ -537,10 +551,15 @@ const server = http.createServer(async (req, res) => {
         if (room.clients.get(clientId) === res) {
           room.clients.delete(clientId);
           const m = room.members.get(clientId);
-          if (m && !m.isHost && room.started) {
+          if (m && room.started) {
             m.disconnected = true;
-            broadcast(room, 'member_disconnected', { clientId, slotIndex: m.slotIndex, name: m.name });
-            broadcast(room, 'room_update', { room: publicRoomSummary(room) });
+            if (m.isHost) {
+              // Chủ phòng bị văng -> KHÔNG đóng phòng, chỉ thông báo nhẹ chờ chủ phòng quay lại
+              broadcast(room, 'host_disconnected', { name: m.name }, { excludeClientId: clientId });
+            } else {
+              broadcast(room, 'member_disconnected', { clientId, slotIndex: m.slotIndex, name: m.name });
+              broadcast(room, 'room_update', { room: publicRoomSummary(room) });
+            }
           }
         }
       });

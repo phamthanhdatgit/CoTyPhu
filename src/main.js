@@ -213,6 +213,9 @@ function renderMultiplayerBar() {
   $('#mp-room-code').textContent = roomClient.code;
   $('#mp-role-tag').textContent = roomClient.isHost ? 'CHỦ PHÒNG' : `KHÁCH • Ô #${roomClient.slotIndex + 1}`;
   $('#btn-copy-invite').classList.toggle('hidden', !roomClient.isHost);
+  if ($('#btn-leave-room')) {
+    $('#btn-leave-room').textContent = roomClient.isHost ? '🚪 Đóng phòng' : '🚪 Rời phòng';
+  }
 
   const inviteUrl = roomClient.getInviteUrl();
   const isLocalHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
@@ -557,7 +560,10 @@ function setupLobbyEvents() {
     try {
       const res = await roomClient.joinRoom(code, name);
       applyRemoteLobby(res.room.lobby);
-      if (res.reconnected && res.snapshot) {
+      if (res.isHost && res.engineState) {
+        restoreHostEngineState(res.engineState, res.snapshot?.season || lobbyState.season);
+        showToast(`👑 Chủ phòng đã vào lại phòng ${roomClient.code} và tiếp tục ván đấu!`, 'special');
+      } else if (res.reconnected && res.snapshot) {
         enterRemoteGameFromSnapshot(res.snapshot);
         showToast(`🟢 Đã kết nối lại phòng ${roomClient.code} và tiếp tục ván đấu!`, 'special');
       } else {
@@ -588,17 +594,58 @@ function setupLobbyEvents() {
     }
   });
 
+  const closeRoomExplicitly = async () => {
+    voiceChat.disconnectAllPeers();
+    stopTimers();
+    await roomClient.leaveRoom({ explicitClose: true });
+    roomClient.clearSavedSession();
+    engine = null;
+    remoteSnapshot = null;
+    persistedLogs = [];
+    lobbyState.players.forEach((p) => {
+      p.remoteClientId = null;
+      p.mode = 'human';
+      p.isBot = false;
+    });
+    $('#game-screen').classList.remove('active');
+    $('#lobby-screen').classList.add('active');
+    renderLobbyPlayers();
+    savePersistedState(true);
+    showToast('🚪 Đã đóng phòng thành công.', 'info');
+  };
+
   $('#btn-leave-room')?.addEventListener('click', async () => {
     soundEngine.playClick();
+    if (roomClient.isHost) {
+      openModal(`
+        <div class="modal-title">🚪 Đóng phòng ${roomClient.code}?</div>
+        <div class="modal-sub">
+          Phòng chỉ bị đóng khi bạn xác nhận. Toàn bộ thành viên trong phòng sẽ rời khỏi phòng này.
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="cr-cancel" class="btn btn-ghost">Hủy</button>
+          <button type="button" id="cr-ok" class="btn btn-danger">🚪 Đóng phòng</button>
+        </div>
+      `);
+      $('#cr-cancel').addEventListener('click', () => { soundEngine.playClick(); closeModal(); });
+      $('#cr-ok').addEventListener('click', async () => {
+        soundEngine.playClick();
+        closeModal();
+        await closeRoomExplicitly();
+      });
+      return;
+    }
     voiceChat.disconnectAllPeers();
-    await roomClient.leaveRoom();
+    await roomClient.leaveRoom({ explicitClose: false });
+    roomClient.clearSavedSession();
     lobbyState.players.forEach((p) => {
       p.remoteClientId = null;
       p.mode = 'human';
       p.isBot = false;
     });
     renderLobbyPlayers();
-    showToast('Đã rời / đóng phòng Online.', 'info');
+    savePersistedState(true);
+    showToast('Đã rời phòng Online.', 'info');
   });
 
   setupRoomRealtimeHandlers();
@@ -842,10 +889,30 @@ function setupLobbyEvents() {
 
   $('#btn-back-lobby').addEventListener('click', async () => {
     soundEngine.playClick();
+    if (roomClient.isHost) {
+      openModal(`
+        <div class="modal-title">🚪 Đóng phòng ${roomClient.code}?</div>
+        <div class="modal-sub">
+          Bạn đang là <b>Chủ phòng</b>. Bạn muốn đóng hẳn phòng này cho tất cả mọi người không?<br/>
+          <i>(Nếu chỉ muốn tải lại trang, hãy bấm F5 — phòng và ván đấu sẽ được giữ nguyên!)</i>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="bl-cancel" class="btn btn-ghost">Tiếp tục chơi</button>
+          <button type="button" id="bl-close" class="btn btn-danger">🚪 Đóng hẳn phòng</button>
+        </div>
+      `);
+      $('#bl-cancel').addEventListener('click', () => { soundEngine.playClick(); closeModal(); });
+      $('#bl-close').addEventListener('click', async () => {
+        soundEngine.playClick();
+        closeModal();
+        await closeRoomExplicitly();
+      });
+      return;
+    }
     stopTimers();
     voiceChat.disconnectAllPeers();
     if (roomClient.isActive) {
-      await roomClient.leaveRoom();
+      await roomClient.leaveRoom({ explicitClose: false });
     }
     engine = null;
     remoteSnapshot = null;
@@ -1016,8 +1083,30 @@ function buildSnapshotFromEngine() {
 
 function broadcastSnapshot() {
   if (roomClient.isHost && engine) {
-    roomClient.sendState('snapshot', buildSnapshotFromEngine());
+    roomClient.sendState('snapshot', buildSnapshotFromEngine(), engine.exportState());
   }
+}
+
+function restoreHostEngineState(engineState, seasonName) {
+  if (!engineState) return;
+  $('#lobby-screen').classList.remove('active');
+  $('#game-screen').classList.add('active');
+  applySeason(seasonName || lobbyState.season);
+  buildBoardDOM();
+  dice3D.setCount(engineState.config?.diceCount || lobbyState.diceCount);
+
+  engine = new GameEngine(engineState.config, createEngineHooks());
+  engine.importState(engineState);
+
+  renderFullLogs(engine.logs);
+  startMatchClock();
+  selectTile(selectedTileId || 0);
+  renderAll();
+  broadcastSnapshot();
+  if (!engine.gameOver) {
+    handleTurnStart(engine.currentPlayer);
+  }
+  savePersistedState(true);
 }
 
 function enterRemoteGameFromSnapshot(snap) {
@@ -1181,6 +1270,18 @@ function setupRoomRealtimeHandlers() {
       }
       broadcastSnapshot();
       renderAll();
+    }
+  });
+
+  roomClient.on('host_disconnected', ({ name }) => {
+    if (roomClient.isGuest) {
+      showToast(`🟡 Chủ phòng ${name || ''} tạm mất kết nối — phòng vẫn giữ nguyên, chờ chủ phòng quay lại!`, 'warn');
+    }
+  });
+
+  roomClient.on('host_reconnected', ({ name }) => {
+    if (roomClient.isGuest) {
+      showToast(`🟢 Chủ phòng ${name || ''} đã quay lại — tiếp tục ván đấu!`, 'good');
     }
   });
 

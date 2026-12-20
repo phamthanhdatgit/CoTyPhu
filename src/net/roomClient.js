@@ -58,6 +58,7 @@ export class RoomClient {
     this.slotIndex = 0;
     this.lanIp = json.room.lanIp || 'localhost';
     this.port = json.room.port || 3000;
+    this._saveSession(this.code, this.clientId, hostName || 'Chủ phòng');
     this._connectSSE();
     return json.room;
   }
@@ -96,7 +97,7 @@ export class RoomClient {
 
     this.code = json.room.code;
     this.clientId = json.clientId;
-    this.role = 'guest';
+    this.role = json.isHost ? 'host' : 'guest';
     this.slotIndex = json.slotIndex;
     this.lanIp = json.room.lanIp || 'localhost';
     this.port = json.room.port || 3000;
@@ -130,12 +131,12 @@ export class RoomClient {
     }).catch(() => {});
   }
 
-  async sendState(event, payload) {
+  async sendState(event, payload, engineState = null) {
     if (!this.isActive || !this.isHost) return;
     await fetch(`/api/rooms/${this.code}/state`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ clientId: this.clientId, event, payload }),
+      body: JSON.stringify({ clientId: this.clientId, event, payload, engineState }),
     }).catch(() => {});
   }
 
@@ -174,7 +175,7 @@ export class RoomClient {
     }).catch(() => {});
   }
 
-  async leaveRoom() {
+  async leaveRoom({ explicitClose = false } = {}) {
     if (!this.isActive) return;
     const code = this.code;
     const clientId = this.clientId;
@@ -182,7 +183,7 @@ export class RoomClient {
     await fetch(`/api/rooms/${code}/leave`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ clientId }),
+      body: JSON.stringify({ clientId, explicitClose }),
     }).catch(() => {});
   }
 
@@ -232,6 +233,8 @@ export class RoomClient {
       'member_left',
       'member_disconnected',
       'member_reconnected',
+      'host_disconnected',
+      'host_reconnected',
       'snapshot',
       'fx',
       'prompt',
