@@ -895,16 +895,25 @@ function setupRoomRealtimeHandlers() {
     renderLobbyPlayers();
   });
 
-  // Người chơi bị văng giữa trận -> GIỮ NGUYÊN vị trí & tài sản để họ bấm link / nhập mã phòng vào lại tiếp tục!
-  roomClient.on('member_disconnected', ({ clientId, name }) => {
-    showToast(`🟡 ${name || 'Người chơi'} tạm mất kết nối — có thể vào lại phòng để tiếp tục!`, 'warn');
+  // Người chơi bị văng giữa trận -> GIỮ NGUYÊN vị trí & tài sản, Bot AI tạm chơi hộ tới khi họ quay lại!
+  roomClient.on('member_disconnected', ({ clientId, slotIndex, name }) => {
+    showToast(`🤖 ${name || 'Người chơi'} bị văng — Bot AI tạm chơi thay tới khi quay lại!`, 'warn');
     voiceChat.removePeer(clientId);
     if (roomClient.isHost && engine) {
-      engine.addLog(`🟡 ${name || 'Người chơi'} tạm mất kết nối (vẫn giữ chỗ để vào lại phòng).`, 'warn');
-      // Giải phóng modal đang chờ (nếu có) để ván đấu không bị treo trong lúc chờ họ quay lại
-      for (const [pid, item] of pendingPrompts.entries()) {
-        if (item.targetClientId === clientId) {
-          item.resolve(item.fallbackValue);
+      const p = engine.players.find((pl) => pl.remoteClientId === clientId) || engine.players[slotIndex];
+      if (p && !p.bankrupt) {
+        p.isBot = true; // Giữ nguyên remoteClientId để người chơi vào lại đúng chỗ
+        engine.addLog(`🤖 ${p.name} tạm mất kết nối — Bot AI tự động đi thay cho tới khi quay lại.`, 'warn');
+        // Giải phóng modal đang chờ (nếu có) để ván đấu tiếp tục mượt mà
+        for (const [pid, item] of pendingPrompts.entries()) {
+          if (item.targetClientId === clientId) {
+            item.resolve(item.fallbackValue);
+          }
+        }
+        // Nếu đúng lượt người này đang chờ đổ xúc xắc -> Bot đi ngay lập tức
+        if (engine.currentPlayer.id === p.id && engine.phase === 'WAITING_ROLL' && !engine.isBusy) {
+          stopAfkTimer();
+          engine.runBotTurnStart(p);
         }
       }
       broadcastSnapshot();
@@ -912,11 +921,16 @@ function setupRoomRealtimeHandlers() {
     }
   });
 
-  // Người chơi bị văng đã kết nối lại thành công -> phát ngay snapshot mới nhất
-  roomClient.on('member_reconnected', ({ name }) => {
-    showToast(`🟢 ${name || 'Người chơi'} đã vào lại phòng và tiếp tục ván đấu!`, 'good');
+  // Người chơi bị văng đã quay lại -> TẮT ngay Bot AI, trả toàn quyền điều khiển cho người chơi!
+  roomClient.on('member_reconnected', ({ clientId, slotIndex, name }) => {
+    showToast(`🟢 ${name || 'Người chơi'} đã quay lại và tiếp quản ván đấu!`, 'good');
     if (roomClient.isHost && engine) {
-      engine.addLog(`🟢 ${name || 'Người chơi'} đã kết nối lại vào ván đấu!`, 'good');
+      const p = engine.players.find((pl) => pl.remoteClientId === clientId) || engine.players[slotIndex];
+      if (p) {
+        p.isBot = false;
+        p.remoteClientId = clientId;
+        engine.addLog(`🟢 ${p.name} đã kết nối lại — Bot AI dừng hỗ trợ, ${p.name} tự điều khiển!`, 'good');
+      }
       broadcastSnapshot();
       renderAll();
     }
@@ -1275,8 +1289,7 @@ function renderAll() {
           <div class="pc-meta">
             <div class="pc-name-row">
               <span class="pc-name">${p.name}</span>
-              ${p.isBot ? '<span class="mini-tag">AI</span>' : ''}
-              ${p.remoteClientId ? `<span class="mini-tag">${isMe ? 'Bạn' : 'Online'}</span>` : ''}
+              ${p.isBot ? '<span class="mini-tag jail">🤖 Tạm thay</span>' : p.remoteClientId ? `<span class="mini-tag">${isMe ? 'Bạn' : 'Online'}</span>` : ''}
             </div>
             <div class="pc-money ${p.money < 500 ? 'low' : ''}">${p.bankrupt ? 'PHÁ SẢN' : fmt(p.money)}</div>
             <div class="pc-tags">
@@ -1294,7 +1307,7 @@ function renderAll() {
   // Render banner lượt giữa bàn cờ
   $('#tb-token').textContent = cur.token;
   $('#tb-token').style.background = cur.color;
-  $('#tb-name').textContent = `Lượt của ${cur.name}${cur.isBot ? ' (Bot AI)' : cur.remoteClientId ? ' (Online)' : ''}`;
+  $('#tb-name').textContent = `Lượt của ${cur.name}${cur.isBot ? ' (🤖 Bot tạm thay)' : cur.remoteClientId ? ' (Online)' : ''}`;
   $('#tb-sub').textContent = `Vòng ${cur.laps} • ${fmt(cur.money)} • ${BOARD_TILES[cur.pos].name}`;
 
   // Phân quyền điều khiển nút theo vai trò (Local / Host / Guest)
