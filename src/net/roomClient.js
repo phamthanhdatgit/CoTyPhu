@@ -44,11 +44,11 @@ export class RoomClient {
     return json;
   }
 
-  async createRoom(lobby, hostName) {
+  async createRoom(lobby, hostName, { preferredCode = '', preferredClientId = '' } = {}) {
     const res = await fetch('/api/rooms', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lobby, hostName }),
+      body: JSON.stringify({ lobby, hostName, preferredCode, preferredClientId }),
     });
     const json = await this._parseJSON(res, 'Không thể tạo phòng.');
 
@@ -107,11 +107,18 @@ export class RoomClient {
 
   async updateLobby(lobby, started = undefined) {
     if (!this.isActive || !this.isHost) return;
-    await fetch(`/api/rooms/${this.code}/lobby`, {
+    const res = await fetch(`/api/rooms/${this.code}/lobby`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ clientId: this.clientId, lobby, started }),
-    }).catch(() => {});
+    }).catch(() => null);
+    // Nếu server Render vừa restart làm mất phòng trong RAM -> tự khôi phục lại đúng mã phòng cũ!
+    if (res && res.status === 404) {
+      await this.createRoom(lobby, lobby?.players?.[0]?.name || 'Chủ phòng', {
+        preferredCode: this.code,
+        preferredClientId: this.clientId,
+      }).catch(() => {});
+    }
   }
 
   async renameSelf(name) {

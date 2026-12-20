@@ -122,12 +122,32 @@ const server = http.createServer(async (req, res) => {
     return sendJSON(res, 200, { lanIp: getLanIPv4(), port: PORT });
   }
 
-  // API: Tạo phòng mới
+  // API: Liệt kê các phòng đang mở chờ người chơi
+  if (req.method === 'GET' && pathname === '/api/rooms') {
+    const list = [];
+    for (const r of rooms.values()) {
+      if (!r.started) {
+        const host = r.members.get(r.hostClientId);
+        list.push({
+          code: r.code,
+          hostName: host?.name || 'Chủ phòng',
+          joined: r.members.size,
+          max: Number(r.lobby?.playerCount || 4),
+        });
+      }
+    }
+    return sendJSON(res, 200, { rooms: list });
+  }
+
+  // API: Tạo phòng mới (hỗ trợ preferredCode để tự khôi phục đúng mã phòng nếu server vừa restart)
   if (req.method === 'POST' && pathname === '/api/rooms') {
     try {
       const body = await readBody(req);
-      const code = generateRoomCode();
-      const hostClientId = crypto.randomBytes(8).toString('hex');
+      const preferred = String(body.preferredCode || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+      const code = preferred.length >= 4 && preferred.length <= 8 && !rooms.has(preferred)
+        ? preferred
+        : generateRoomCode();
+      const hostClientId = String(body.preferredClientId || '').trim() || crypto.randomBytes(8).toString('hex');
       const room = {
         code,
         hostClientId,

@@ -163,10 +163,14 @@ function renderMultiplayerBar() {
   $('#btn-copy-invite').classList.toggle('hidden', !roomClient.isHost);
 
   const inviteUrl = roomClient.getInviteUrl();
+  const isLocalHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
   if (roomClient.isHost) {
     const openCount = lobbyState.players.slice(0, lobbyState.playerCount).filter((p) => p.mode === 'open' && !p.remoteClientId).length;
     const onlineCount = lobbyState.players.slice(0, lobbyState.playerCount).filter((p) => Boolean(p.remoteClientId)).length;
-    $('#mp-room-hint').innerHTML = `Link mời LAN/Tab: <b>${inviteUrl}</b> • Đã vào: <b>${onlineCount}</b> • Slot mở: <b>${openCount}</b>`;
+    const scopeHint = isLocalHost
+      ? `<br/><span style="color:#d97706;font-weight:700;">⚠️ Đang chạy trên máy cục bộ (chỉ cùng Wi-Fi mới vào được). Để mời qua mạng Internet, cả hai hãy cùng mở link Render.com!</span>`
+      : `<br/><span style="color:#059669;font-weight:700;">🌐 Phòng Internet — gửi link mời trên cho bạn bè bấm vào trực tiếp!</span>`;
+    $('#mp-room-hint').innerHTML = `Link mời: <b>${inviteUrl}</b> • Đã vào: <b>${onlineCount}</b> • Chỗ trống: <b>${openCount}</b>${scopeHint}`;
     if (startBtn) {
       startBtn.disabled = false;
       startBtn.textContent = '🚀 BẮT ĐẦU VÁN ĐẤU (MỌI NGƯỜI)';
