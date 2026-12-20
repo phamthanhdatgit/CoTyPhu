@@ -1245,43 +1245,19 @@ function setupRoomRealtimeHandlers() {
     renderLobbyPlayers();
   });
 
-  // Người chơi bị văng giữa trận -> GIỮ NGUYÊN vị trí & tài sản, Bot AI tạm chơi hộ tới khi họ quay lại!
-  roomClient.on('member_disconnected', ({ clientId, slotIndex, name }) => {
-    showToast(`🤖 ${name || 'Người chơi'} bị văng — Bot AI tạm chơi thay tới khi quay lại!`, 'warn');
-    voiceChat.removePeer(clientId);
-    if (roomClient.isHost && engine) {
-      const p = engine.players.find((pl) => pl.remoteClientId === clientId) || engine.players[slotIndex];
-      if (p && !p.bankrupt) {
-        p.isBot = true; // Giữ nguyên remoteClientId để người chơi vào lại đúng chỗ
-        engine.addLog(`🤖 ${p.name} tạm mất kết nối — Bot AI tự động đi thay cho tới khi quay lại.`, 'warn');
-        // Giải phóng modal đang chờ (nếu có) để ván đấu tiếp tục mượt mà
-        for (const [pid, item] of pendingPrompts.entries()) {
-          if (item.targetClientId === clientId) {
-            item.resolve(item.fallbackValue);
-          }
-        }
-        // Nếu đúng lượt người này đang chờ đổ xúc xắc -> Bot đi ngay lập tức
-        if (engine.currentPlayer.id === p.id && engine.phase === 'WAITING_ROLL' && !engine.isBusy) {
-          stopAfkTimer();
-          engine.runBotTurnStart(p);
-        }
-      }
-      broadcastSnapshot();
-      renderAll();
-    }
-  });
+  // Giữ khóa chặt người chơi trong phòng: không tự bật Bot cướp lượt hay đánh văng khi mạng chập chờn
+  roomClient.on('member_disconnected', () => {});
 
-  // Người chơi bị văng đã quay lại -> TẮT ngay Bot AI, trả toàn quyền điều khiển cho người chơi!
+  // Khi người chơi kết nối lại (ví dụ sau khi F5 hoặc mở lại link mời) -> phát lại snapshot mới nhất ngay
   roomClient.on('member_reconnected', ({ clientId, slotIndex, name }) => {
-    showToast(`🟢 ${name || 'Người chơi'} đã quay lại và tiếp quản ván đấu!`, 'good');
+    showToast(`🟢 ${name || 'Người chơi'} đã đồng bộ lại ván đấu!`, 'good');
     if (roomClient.isHost && engine) {
       const p = engine.players.find((pl) => pl.remoteClientId === clientId) || engine.players[slotIndex];
       if (p) {
         p.isBot = false;
         p.remoteClientId = clientId;
-        engine.addLog(`🟢 ${p.name} đã kết nối lại — Bot AI dừng hỗ trợ, ${p.name} tự điều khiển!`, 'good');
       }
-      broadcastSnapshot();
+      broadcastSnapshot(true);
       renderAll();
     }
   });

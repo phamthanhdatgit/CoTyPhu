@@ -581,26 +581,8 @@ const server = http.createServer(async (req, res) => {
         clearInterval(keepAlive);
         if (room.clients.get(clientId) === res) {
           room.clients.delete(clientId);
-          const m = room.members.get(clientId);
-          if (m && room.started) {
-            // Thời gian đệm 18 giây: tránh báo "văng" giả khi proxy Render reset SSE định kỳ
-            const prevTimer = room.disconnectTimers.get(clientId);
-            if (prevTimer) clearTimeout(prevTimer);
-            const timer = setTimeout(() => {
-              room.disconnectTimers.delete(clientId);
-              // Nếu sau 18s vẫn chưa có kết nối SSE mới -> lúc này mới xác nhận là bị văng thật
-              if (!room.clients.has(clientId) && room.members.has(clientId)) {
-                m.disconnected = true;
-                if (m.isHost) {
-                  broadcast(room, 'host_disconnected', { name: m.name }, { excludeClientId: clientId });
-                } else {
-                  broadcast(room, 'member_disconnected', { clientId, slotIndex: m.slotIndex, name: m.name });
-                  broadcast(room, 'room_update', { room: publicRoomSummary(room) });
-                }
-              }
-            }, 18000);
-            room.disconnectTimers.set(clientId, timer);
-          }
+          // KHÓA CỨNG thành viên trong phòng: KHÔNG bao giờ tự báo văng hay đẩy khỏi phòng khi SSE rớt tạm thời.
+          // Trình duyệt sẽ âm thầm nối lại SSE / đồng bộ qua /sync và P2P DataChannel mà không gián đoạn ván đấu.
         }
       });
       return;
