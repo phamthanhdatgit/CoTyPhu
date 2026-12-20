@@ -525,6 +525,29 @@ function setupLobbyEvents() {
     installBtn?.classList.add('hidden');
   });
 
+  let boardZoomLevel = 0; // 0: 100%, 1: 130%, 2: 160%
+  const zoomScales = [1, 1.3, 1.6];
+  const zoomLabels = ['🔍 100%', '🔍 130%', '🔍 160%'];
+  $('#btn-zoom-board')?.addEventListener('click', () => {
+    soundEngine.playClick();
+    boardZoomLevel = (boardZoomLevel + 1) % zoomScales.length;
+    const scale = zoomScales[boardZoomLevel];
+    const stage = $('.board-stage');
+    const wrap = $('#board-wrapper');
+    if (wrap) {
+      wrap.style.setProperty('--board-zoom', String(scale));
+      wrap.classList.toggle('is-zoomed', scale > 1);
+    }
+    if (stage) {
+      stage.classList.toggle('zoom-scroll', scale > 1);
+    }
+    const btn = $('#btn-zoom-board');
+    if (btn) {
+      btn.textContent = zoomLabels[boardZoomLevel];
+      btn.classList.toggle('active', scale > 1);
+    }
+  });
+
   $('#btn-toggle-3d').addEventListener('click', () => {
     soundEngine.playClick();
     const wrap = $('#board-wrapper');
