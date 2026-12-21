@@ -51,6 +51,13 @@ export class GameEngine {
       bankrupt: false,
       passedStartSinceLock: false,
       hadSpecialBeforeJail: false,
+      luck: {
+        rolls: 0,
+        specialHits: 0,
+        dryStreak: 0,
+        totalDiceSum: 0,
+        cardBalance: 0, // +1 khi bốc thẻ tốt, -1 khi bốc thẻ xấu
+      },
     }));
 
     this.tileStates = BOARD_TILES.map((t) => ({
@@ -321,6 +328,87 @@ export class GameEngine {
     return true;
   }
 
+  // ==================== SINH XÚC XẮC CÂN BẰNG VẬN MAY (PRD) ====================
+  _ensureLuck(player) {
+    if (!player.luck) {
+      player.luck = { rolls: 0, specialHits: 0, dryStreak: 0, totalDiceSum: 0, cardBalance: 0 };
+    }
+    return player.luck;
+  }
+
+  _rollRawDice() {
+    return Array.from({ length: this.config.diceCount }, () => 1 + Math.floor(Math.random() * 6));
+  }
+
+  _generateBalancedDice(player) {
+    const dc = this.config.diceCount;
+    const expectedRate = dc === 2 ? 8 / 36 : 36 / 216;
+    const expectedMean = dc * 3.5;
+    const luck = this._ensureLuck(player);
+
+    // 1. Sinh 2 mẫu thô và ưu tiên mẫu giúp điểm trung bình của người chơi gần với mức chuẩn (giảm lệch quá cao/quá thấp)
+    let values = this._rollRawDice();
+    if (luck.rolls >= 3) {
+      const avgSoFar = luck.totalDiceSum / luck.rolls;
+      const diff = avgSoFar - expectedMean;
+      if (Math.abs(diff) > 0.75) {
+        const alt = this._rollRawDice();
+        const s1 = values.reduce((a, b) => a + b, 0);
+        const s2 = alt.reduce((a, b) => a + b, 0);
+        // Nếu đang có trung bình thấp -> ưu tiên tổng cao hơn; nếu đang quá cao -> ưu tiên tổng thấp hơn
+        if ((diff < 0 && s2 > s1) || (diff > 0 && s2 < s1)) {
+          values = alt;
+        }
+      }
+    }
+
+    let special = isSpecialRoll(values, dc);
+    const currentRate = luck.rolls >= 3 ? luck.specialHits / luck.rolls : expectedRate;
+
+    // 2. Cân bằng tỷ lệ Tổ hợp đặc biệt giữa các người chơi
+    if (special) {
+      // Nếu người này đang đỏ vượt trội so với chuẩn (hoặc vừa có 1 chuỗi) -> giảm nhẹ xác suất đỏ liên tiếp
+      if (luck.rolls >= 4 && currentRate > expectedRate + 0.08 && Math.random() < 0.45) {
+        for (let tries = 0; tries < 8; tries++) {
+          const cand = this._rollRawDice();
+          if (!isSpecialRoll(cand, dc)) {
+            values = cand;
+            special = false;
+            break;
+          }
+        }
+      }
+    } else if (this.turnSpecialCount < 2) {
+      // Không bao giờ ép ra lần đặc biệt thứ 3 (tránh oan vào tù).
+      // Nếu người này đang xui dài (nhiều lượt không ra đặc biệt) -> tăng dần xác suất bù công bằng
+      const dryBoost = luck.dryStreak >= 5 ? Math.min(0.32, (luck.dryStreak - 4) * 0.06) : 0;
+      const underAvgBoost = luck.rolls >= 5 && currentRate < expectedRate - 0.07 ? 0.10 : 0;
+      if (Math.random() < dryBoost + underAvgBoost) {
+        for (let tries = 0; tries < 24; tries++) {
+          const cand = this._rollRawDice();
+          if (isSpecialRoll(cand, dc)) {
+            values = cand;
+            special = true;
+            break;
+          }
+        }
+      }
+    }
+
+    // Cập nhật thống kê vận may của người chơi
+    const sum = values.reduce((a, b) => a + b, 0);
+    luck.rolls += 1;
+    luck.totalDiceSum += sum;
+    if (special) {
+      luck.specialHits += 1;
+      luck.dryStreak = 0;
+    } else {
+      luck.dryStreak += 1;
+    }
+
+    return { values, sum, special };
+  }
+
   // ==================== ĐỔ XÚC XẮC & DI CHUYỂN ====================
   async rollDice(isAutoRoll = false) {
     if (this.gameOver || this.isBusy || this.phase !== 'WAITING_ROLL') return;
@@ -329,9 +417,7 @@ export class GameEngine {
     this.hooks.onStopTimer?.();
 
     const p = this.currentPlayer;
-    const values = Array.from({ length: this.config.diceCount }, () => 1 + Math.floor(Math.random() * 6));
-    const sum = values.reduce((a, b) => a + b, 0);
-    const special = isSpecialRoll(values, this.config.diceCount);
+    const { values, sum, special } = this._generateBalancedDice(p);
 
     this.lastDiceValues = values;
     this.lastDiceSum = sum;
@@ -479,7 +565,7 @@ export class GameEngine {
 
       case 'khivan':
       case 'cohoi': {
-        const card = this.drawCard(tile.type);
+        const card = this.drawCard(tile.type, player);
         this.hooks.onSound?.('cardFlip');
         await this.hooks.onShowCard?.(player, card);
         const movedAgain = await this.applyCardEffect(player, card, earnedBonusRoll);
@@ -700,8 +786,16 @@ export class GameEngine {
     return highestBidder ? { winnerId: highestBidder.id, bid: highestBid } : null;
   }
 
-  // ==================== BỘ BÀI 60 LÁ KHÍ VẬN & CƠ HỘI ====================
-  drawCard(deckType) {
+  // ==================== BỘ BÀI 60 LÁ KHÍ VẬN & CƠ HỘI (CÂN BẰNG VẬN MAY) ====================
+  _classifyCardLuck(card) {
+    const t = card?.effect?.type;
+    if (t === 'bank_gain' || t === 'gain_each' || t === 'jail_free') return 1;
+    if (t === 'jump_to' && card.effect.target === 0) return 1;
+    if (t === 'bank_pay' || t === 'pay_each' || t === 'go_to_jail') return -1;
+    return 0;
+  }
+
+  drawCard(deckType, player = null) {
     let deck = deckType === 'khivan' ? this.khivanDeck : this.cohoiDeck;
     let discard = deckType === 'khivan' ? this.khivanDiscard : this.cohoiDiscard;
     if (deck.length === 0) {
@@ -718,7 +812,28 @@ export class GameEngine {
         discard = this.cohoiDiscard;
       }
     }
-    const card = deck.pop();
+
+    let pickIndex = deck.length - 1;
+    if (player && deck.length > 1) {
+      const luck = this._ensureLuck(player);
+      const topSentiment = this._classifyCardLuck(deck[pickIndex]);
+      // Nếu người chơi đang bốc xui liên tiếp mà lá trên cùng lại là thẻ xấu -> đổi sang lá tốt/trung tính trong chồng bài
+      if (luck.cardBalance <= -2 && topSentiment < 0) {
+        const betterIdx = deck.findIndex((c) => this._classifyCardLuck(c) >= 0);
+        if (betterIdx >= 0) pickIndex = betterIdx;
+      }
+      // Nếu người chơi đang quá đỏ liên tiếp mà lá trên cùng lại là thẻ thưởng -> đổi sang lá trung tính/xấu
+      else if (luck.cardBalance >= 2 && topSentiment > 0) {
+        const balIdx = deck.findIndex((c) => this._classifyCardLuck(c) <= 0);
+        if (balIdx >= 0) pickIndex = balIdx;
+      }
+    }
+
+    const [card] = deck.splice(pickIndex, 1);
+    if (player) {
+      const luck = this._ensureLuck(player);
+      luck.cardBalance += this._classifyCardLuck(card);
+    }
     if (card.effect.type !== 'jail_free') {
       discard.push(card);
     }
