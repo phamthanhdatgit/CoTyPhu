@@ -1563,11 +1563,15 @@ function handleHostClientAction({ clientId, slotIndex, action, data }) {
   }
 
   if (action === 'sell_house') {
-    engine.sellHouse(actorId, data.tileId);
+    if (engine.currentPlayer.id === actorId || (actor && actor.money < 0)) {
+      engine.sellHouse(actorId, data.tileId);
+    }
     return;
   }
   if (action === 'mortgage') {
-    engine.mortgageProperty(actorId, data.tileId);
+    if (engine.currentPlayer.id === actorId || (actor && actor.money < 0)) {
+      engine.mortgageProperty(actorId, data.tileId);
+    }
     return;
   }
   if (action === 'redeem') {
@@ -2188,16 +2192,16 @@ $('#btn-manage-assets').addEventListener('click', () => {
   soundEngine.playClick();
   if (roomClient.isGuest) {
     if (!remoteSnapshot) return;
-    showRemoteAssetManagerModal(roomClient.slotIndex, { forced: false });
+    const me = remoteSnapshot.players.find((pl) => pl.remoteClientId === roomClient.clientId);
+    const myId = me ? me.id : roomClient.slotIndex;
+    showRemoteAssetManagerModal(myId, { forced: false });
     return;
   }
   if (!engine) return;
-  const p = engine.currentPlayer;
-  if (p.isBot || p.remoteClientId) {
-    showToast(`Đang là lượt của ${p.name}!`, 'info');
-    return;
-  }
-  showAssetManagerModal(p, { forced: false, eng: engine });
+  // Trong phòng Online: Chủ phòng LUÔN chỉ xem tài sản của chính mình (players[0]) dù không phải lượt của mình
+  const selfPlayer = roomClient.isHost ? engine.players[0] : engine.currentPlayer;
+  if (!selfPlayer) return;
+  showAssetManagerModal(selfPlayer, { forced: false, eng: engine });
 });
 
 function showRemoteAssetManagerModal(playerId, { forced = false, reason = '' }) {
@@ -2206,6 +2210,9 @@ function showRemoteAssetManagerModal(playerId, { forced = false, reason = '' }) 
       const view = getViewState();
       if (!view) return;
       const player = view.players[playerId];
+      if (!player) return;
+      const isMyTurn = view.currentPlayerIndex === playerId && !view.gameOver;
+      const canModify = forced || isMyTurn;
       const owned = BOARD_TILES.filter((t) => view.tileStates[t.id].ownerId === playerId);
       const rows = owned.length
         ? owned
@@ -2219,14 +2226,13 @@ function showRemoteAssetManagerModal(playerId, { forced = false, reason = '' }) 
                     <div>
                       <div style="font-weight:800;font-size:13px">${t.name}</div>
                       <div style="font-size:11px;color:var(--text-muted)">
-                        ${st.mortgaged ? '📜 Đang cầm cố' : buildText} • Cầm: ${fmt(t.mortgage)}
+                        ${buildText} • Giá đất: ${fmt(t.price)} • Cầm: ${fmt(t.mortgage)}
                       </div>
                     </div>
                   </div>
                   <div class="asset-btns">
-                    ${st.houses > 0 ? `<button type="button" class="btn btn-warning ram-sell" data-tid="${t.id}">Bán nhà (+${fmt(t.buildCost)})</button>` : ''}
-                    ${!st.mortgaged && st.houses === 0 ? `<button type="button" class="btn btn-danger ram-mort" data-tid="${t.id}">Cầm (+${fmt(t.mortgage)})</button>` : ''}
-                    ${st.mortgaged && !forced ? `<button type="button" class="btn btn-success ram-redeem" data-tid="${t.id}" ${player.money >= t.mortgage ? '' : 'disabled'}>Chuộc (-${fmt(t.mortgage)})</button>` : ''}
+                    ${canModify && st.houses > 0 ? `<button type="button" class="btn btn-warning ram-sell" data-tid="${t.id}">Bán nhà (+${fmt(t.buildCost)})</button>` : ''}
+                    ${canModify && st.houses === 0 ? `<button type="button" class="btn btn-danger ram-mort" data-tid="${t.id}">Cầm (+${fmt(t.mortgage)})</button>` : ''}
                   </div>
                 </div>
               `;
@@ -2238,8 +2244,9 @@ function showRemoteAssetManagerModal(playerId, { forced = false, reason = '' }) 
         `
         <div class="modal-title">${forced ? '⚠️ Thanh lý tài sản để trả nợ' : `💼 Tài sản của bạn — ${player.name}`}</div>
         <div class="modal-sub">
-          ${forced ? `Lý do: <b>${reason}</b>. Bán nhà hoặc cầm đất (trở về vô chủ) tới khi số dư ≥ $0.<br/>` : 'Bán nhà hoàn 100% • Cầm đất nhận 50% giá đất và đất trở về vô chủ để người khác có thể mua.<br/>'}
-          Số dư hiện tại: <strong style="color:${player.money < 0 ? '#ef4444' : '#10b981'};font-size:15px">${fmt(player.money)}</strong>
+          ${forced ? `Lý do: <b>${reason}</b>. Bán nhà hoặc cầm đất (trở về vô chủ) tới khi số dư ≥ $0.<br/>` : canModify ? 'Bán nhà hoàn 100% • Cầm đất nhận 50% giá đất và đất trở về vô chủ để người khác có thể mua.<br/>' : '<i>Chế độ chỉ xem (ngoài lượt) — bạn chỉ có thể bán nhà / cầm đất trong lượt của mình.</i><br/>'}
+          Số dư: <strong style="color:${player.money < 0 ? '#ef4444' : '#10b981'};font-size:15px">${fmt(player.money)}</strong>
+          ${player.jailFreeCardsCount > 0 ? ` • 🎫 Thẻ ra tù: <b>×${player.jailFreeCardsCount}</b>` : ''}
         </div>
         <div class="asset-list">${rows}</div>
         <div class="modal-actions">
@@ -2582,6 +2589,8 @@ function showAuctionModal(owner, tile, startPrice, bidders, eng) {
 function showAssetManagerModal(player, { forced = false, reason = '', eng }) {
   return new Promise((resolve) => {
     const renderAssets = () => {
+      const isMyTurn = eng.currentPlayer.id === player.id && !eng.gameOver;
+      const canModify = forced || isMyTurn;
       const owned = BOARD_TILES.filter((t) => eng.tileStates[t.id].ownerId === player.id);
       const rows = owned.length
         ? owned
@@ -2595,14 +2604,13 @@ function showAssetManagerModal(player, { forced = false, reason = '', eng }) {
                     <div>
                       <div style="font-weight:800;font-size:13px">${t.name}</div>
                       <div style="font-size:11px;color:var(--text-muted)">
-                        ${st.mortgaged ? '📜 Đang cầm cố' : buildText} • Cầm: ${fmt(t.mortgage)}
+                        ${buildText} • Giá đất: ${fmt(t.price)} • Cầm: ${fmt(t.mortgage)}
                       </div>
                     </div>
                   </div>
                   <div class="asset-btns">
-                    ${st.houses > 0 ? `<button type="button" class="btn btn-warning am-sell" data-tid="${t.id}">Bán nhà (+${fmt(t.buildCost)})</button>` : ''}
-                    ${!st.mortgaged && st.houses === 0 ? `<button type="button" class="btn btn-danger am-mort" data-tid="${t.id}">Cầm (+${fmt(t.mortgage)})</button>` : ''}
-                    ${st.mortgaged && !forced ? `<button type="button" class="btn btn-success am-redeem" data-tid="${t.id}" ${player.money >= t.mortgage ? '' : 'disabled'}>Chuộc (-${fmt(t.mortgage)})</button>` : ''}
+                    ${canModify && st.houses > 0 ? `<button type="button" class="btn btn-warning am-sell" data-tid="${t.id}">Bán nhà (+${fmt(t.buildCost)})</button>` : ''}
+                    ${canModify && st.houses === 0 ? `<button type="button" class="btn btn-danger am-mort" data-tid="${t.id}">Cầm (+${fmt(t.mortgage)})</button>` : ''}
                   </div>
                 </div>
               `;
@@ -2612,10 +2620,11 @@ function showAssetManagerModal(player, { forced = false, reason = '', eng }) {
 
       openModal(
         `
-        <div class="modal-title">${forced ? '⚠️ Thanh lý tài sản để trả nợ' : `💼 Quản lý tài sản — ${player.name}`}</div>
+        <div class="modal-title">${forced ? '⚠️ Thanh lý tài sản để trả nợ' : `💼 Tài sản của bạn — ${player.name}`}</div>
         <div class="modal-sub">
-          ${forced ? `Lý do: <b>${reason}</b>. Bạn cần bán nhà (hoàn 100%) hoặc cầm đất trống (trở về vô chủ) cho tới khi số dư ≥ $0.<br/>` : 'Bán nhà hoàn 100% giá xây • Cầm đất nhận 50% giá đất và ô đất trở về trạng thái vô chủ để người khác có thể mua.<br/>'}
-          Số dư hiện tại: <strong style="color:${player.money < 0 ? '#ef4444' : '#10b981'};font-size:15px">${fmt(player.money)}</strong>
+          ${forced ? `Lý do: <b>${reason}</b>. Bạn cần bán nhà (hoàn 100%) hoặc cầm đất trống (trở về vô chủ) cho tới khi số dư ≥ $0.<br/>` : canModify ? 'Bán nhà hoàn 100% giá xây • Cầm đất nhận 50% giá đất và ô đất trở về trạng thái vô chủ để người khác có thể mua.<br/>' : '<i>Chế độ chỉ xem (ngoài lượt) — bạn chỉ có thể bán nhà / cầm đất trong lượt của mình.</i><br/>'}
+          Số dư: <strong style="color:${player.money < 0 ? '#ef4444' : '#10b981'};font-size:15px">${fmt(player.money)}</strong>
+          ${player.jailFreeCards.length > 0 ? ` • 🎫 Thẻ ra tù: <b>×${player.jailFreeCards.length}</b>` : ''}
         </div>
         <div class="asset-list">${rows}</div>
         <div class="modal-actions">
