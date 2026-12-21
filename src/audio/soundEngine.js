@@ -457,11 +457,61 @@ class SoundEngine {
 
   playJail() {
     if (!this._canSFX()) return;
-    // Còi cảnh sát + tiếng đóng cửa song sắt
-    this._tone(660, 0, 0.18, 'sawtooth', 0.16, 520);
-    this._tone(520, 0.18, 0.18, 'sawtooth', 0.16, 660);
-    this._noise(0.36, 0.14, 420, 0.38);
-    this._tone(110, 0.36, 0.28, 'square', 0.22, 65);
+    const now = this.ctx.currentTime;
+
+    // 1. Tiếng cửa song sắt đóng sầm trầm nặng
+    this._noise(0, 0.16, 360, 0.34);
+    this._tone(95, 0, 0.32, 'triangle', 0.28, 52);
+
+    // 2. Giai điệu kèn đồng buồn bã, thê lương trượt xuống ("wah - wah - wah - waaaah")
+    const sadNotes = [
+      { f: 293.66, slide: 285.0, t: 0.18, d: 0.30 }, // D4
+      { f: 277.18, slide: 269.0, t: 0.50, d: 0.30 }, // Db4
+      { f: 261.63, slide: 254.0, t: 0.82, d: 0.30 }, // C4
+      { f: 246.94, slide: 220.0, t: 1.14, d: 0.85 }, // B3 -> trượt buồn xuống A3
+    ];
+
+    sadNotes.forEach((n, idx) => {
+      const start = now + n.t;
+      const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(n.f, start);
+      osc.frequency.linearRampToValueAtTime(n.slide, start + n.d);
+
+      // Tạo hiệu ứng rung buồn (vibrato) ở nốt cuối kéo dài
+      if (idx === sadNotes.length - 1) {
+        const lfo = this.ctx.createOscillator();
+        const lfoGain = this.ctx.createGain();
+        lfo.frequency.value = 5.2;
+        lfoGain.gain.value = 4.5;
+        lfo.connect(lfoGain);
+        lfoGain.connect(osc.frequency);
+        lfo.start(start + 0.12);
+        lfo.stop(start + n.d + 0.05);
+      }
+
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(920, start);
+      filter.frequency.exponentialRampToValueAtTime(340, start + n.d);
+
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.linearRampToValueAtTime(0.24, start + 0.04);
+      gain.gain.setValueAtTime(0.20, start + n.d * 0.65);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + n.d);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(start);
+      osc.stop(start + n.d + 0.05);
+    });
+
+    // 3. Nền hợp âm thứ trầm u ám kéo dài theo nốt cuối
+    this._tone(110.0, 1.14, 0.88, 'sine', 0.22, 98.0);
+    this._tone(130.81, 1.14, 0.88, 'triangle', 0.12, 116.54);
   }
 
   playJailFree() {
