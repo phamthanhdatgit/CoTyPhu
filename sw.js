@@ -1,5 +1,5 @@
 // Service Worker — Cờ Tỷ Phú Việt Nam: Phiên bản Bốn Mùa (PWA)
-const CACHE_NAME = 'cotyphu-bonmua-v3.0';
+const CACHE_NAME = 'cotyphu-bonmua-v3.1';
 const PRECACHE_URLS = [
   '/',
   '/index.html',
@@ -17,6 +17,8 @@ const PRECACHE_URLS = [
   '/public/icon.svg',
   '/public/icon-192.png',
   '/public/icon-512.png',
+  '/public/center-day.jpg',
+  '/public/center-night.jpg',
 ];
 
 self.addEventListener('install', (event) => {
