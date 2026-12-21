@@ -1498,7 +1498,7 @@ async function handleGuestFxEvent(fx) {
       : `🎲 Tổng điểm: ${fx.values.join(' + ')} = ${sum}`;
   }
   if (fx.kind === 'card') {
-    showCardModal({ ...fx.player, isBot: true }, fx.card);
+    showCardModal(fx.player, fx.card);
   }
 }
 
@@ -2289,30 +2289,46 @@ function closeModal() {
 function showCardModal(player, card) {
   return new Promise((resolve) => {
     const isKV = card.deck === 'khivan';
+    let remaining = 5;
+    let done = false;
+
     openModal(`
       <div class="drawn-card-box">
         <div class="dc-badge">${isKV ? '🎴 KHÍ VẬN' : '✨ CƠ HỘI'} • ${card.id}</div>
         <div class="dc-title">${card.title}</div>
         <div class="dc-text">${card.text}</div>
       </div>
-      <div style="text-align:center;font-size:12px;color:var(--text-muted)">
-        Người bốc: <strong>${player.token} ${player.name}</strong>
+      <div style="text-align:center;font-size:12px;color:var(--text-muted);display:flex;align-items:center;justify-content:center;gap:6px;">
+        <span>Người bốc:</span>
+        <span class="lp-token" style="width:22px;height:22px;font-size:12px;display:inline-grid;">${renderTokenInner(player.token)}</span>
+        <strong>${player.name}</strong>
       </div>
       <div class="modal-actions">
-        <button type="button" id="m-ok" class="btn btn-primary">Xác nhận</button>
+        <button type="button" id="m-ok" class="btn btn-primary">Đóng (5s)</button>
       </div>
     `);
+
     const finish = () => {
+      if (done) return;
+      done = true;
+      clearInterval(timer);
       closeModal();
       resolve();
     };
-    $('#m-ok').addEventListener('click', () => {
+
+    const timer = setInterval(() => {
+      remaining--;
+      const btn = $('#m-ok');
+      if (btn) btn.textContent = `Đóng (${Math.max(0, remaining)}s)`;
+      if (remaining <= 0) {
+        finish();
+      }
+    }, 1000);
+
+    $('#m-ok')?.addEventListener('click', () => {
       soundEngine.playClick();
       finish();
     });
-    if (player.isBot) {
-      setTimeout(finish, 1450);
-    }
   });
 }
 
