@@ -12,6 +12,149 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 const fmt = (n) => `$${Number(n).toLocaleString('en-US')}`;
 
+const TOKEN_COLORS = [
+  '#EF4444', '#F97316', '#F59E0B', '#84CC16', '#10B981', '#14B8A6',
+  '#06B6D4', '#3B82F6', '#6366F1', '#8B5CF6', '#A855F7', '#EC4899',
+  '#E11D48', '#B45309', '#475569', '#0F172A',
+];
+
+const TOKEN_ICONS = [
+  '🐉', '🐱', '🐶', '🐰', '🦊', '🐼', '🦁', '🐯', '🐸',
+  '🐧', '🦄', '🦋', '🪷', '🏮', '🏯', '⛵', '✈️', '🏎️',
+  '🚀', '🚲', '👑', '💎', '💰', '🏆', '⭐', '🌸', '🍀',
+  '🔥', '⚡', '🎯', '🎩', '👾', '🧸', '🍓', '🌙', '☀️',
+];
+
+function renderTokenInner(token) {
+  if (typeof token === 'string' && token.startsWith('data:image/')) {
+    return `<img class="token-img" src="${token}" alt="avatar" />`;
+  }
+  return token || '🐉';
+}
+
+function resizeImageToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const size = 96;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        resolve(canvas.toDataURL('image/jpeg', 0.78));
+      };
+      img.onerror = reject;
+      img.src = reader.result;
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+function openTokenCustomizer({ name, color, token, onSave }) {
+  let selColor = color || '#EF4444';
+  let selToken = token || '🐉';
+
+  const updatePreview = () => {
+    const circle = $('#tc-preview');
+    if (circle) {
+      circle.style.background = selColor;
+      circle.innerHTML = renderTokenInner(selToken);
+    }
+    $$('.color-swatch-btn').forEach((b) =>
+      b.classList.toggle('active', b.dataset.color.toLowerCase() === selColor.toLowerCase())
+    );
+    $$('.icon-choice-btn').forEach((b) =>
+      b.classList.toggle('active', b.dataset.icon === selToken)
+    );
+    const customInput = $('#tc-custom-color');
+    if (customInput) customInput.value = selColor;
+  };
+
+  openModal(`
+    <div class="modal-title">🎨 Cá nhân hóa quân cờ — ${name}</div>
+    <div class="token-preview-wrap">
+      <div id="tc-preview" class="token-preview-circle" style="background:${selColor}">${renderTokenInner(selToken)}</div>
+      <div style="font-size:11.5px;color:var(--text-muted);font-weight:700;">Màu nền cũng sẽ là màu đánh dấu các ô đất bạn sở hữu</div>
+    </div>
+
+    <label class="config-label">1. Chọn màu nền quân cờ</label>
+    <div class="color-palette-grid">
+      ${TOKEN_COLORS.map((c) => `<button type="button" class="color-swatch-btn" data-color="${c}" style="background:${c}" title="${c}"></button>`).join('')}
+      <label class="color-swatch-btn" style="background:conic-gradient(red,yellow,lime,aqua,blue,magenta,red);display:grid;place-items:center;overflow:hidden;" title="Chọn màu tự do">
+        <input id="tc-custom-color" type="color" value="${selColor}" style="opacity:0;width:100%;height:100%;cursor:pointer;" />
+      </label>
+    </div>
+
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+      <label class="config-label" style="margin-bottom:0;">2. Chọn biểu tượng hoặc tải ảnh riêng</label>
+      <label class="mp-btn small primary" style="cursor:pointer;">
+        🖼️ Tải ảnh từ máy
+        <input id="tc-upload-img" type="file" accept="image/*" style="display:none;" />
+      </label>
+    </div>
+    <div class="icon-picker-grid">
+      ${TOKEN_ICONS.map((ic) => `<button type="button" class="icon-choice-btn" data-icon="${ic}">${ic}</button>`).join('')}
+    </div>
+
+    <div class="modal-actions">
+      <button type="button" id="tc-cancel" class="btn btn-ghost">Hủy</button>
+      <button type="button" id="tc-save" class="btn btn-primary">✨ Lưu quân cờ</button>
+    </div>
+  `);
+
+  updatePreview();
+
+  $$('.color-swatch-btn[data-color]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      soundEngine.playClick();
+      selColor = btn.dataset.color;
+      updatePreview();
+    });
+  });
+
+  $('#tc-custom-color')?.addEventListener('input', (e) => {
+    selColor = e.target.value;
+    updatePreview();
+  });
+
+  $$('.icon-choice-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      soundEngine.playClick();
+      selToken = btn.dataset.icon;
+      updatePreview();
+    });
+  });
+
+  $('#tc-upload-img')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      selToken = await resizeImageToDataUrl(file);
+      updatePreview();
+      showToast('🖼️ Đã nạp ảnh biểu tượng thành công!', 'good');
+    } catch {
+      showToast('Không thể đọc file ảnh này.', 'danger');
+    }
+  });
+
+  $('#tc-cancel')?.addEventListener('click', () => {
+    soundEngine.playClick();
+    closeModal();
+  });
+  $('#tc-save')?.addEventListener('click', () => {
+    soundEngine.playClick();
+    closeModal();
+    onSave({ color: selColor, token: selToken });
+  });
+}
+
 // ==================== TRẠNG THÁI ỨNG DỤNG ====================
 const weatherFX = new WeatherFX($('#weather-canvas'));
 const dice3D = new Dice3DController($('#dice-container'));
@@ -243,7 +386,7 @@ function renderLobbyPlayers() {
     const row = document.createElement('div');
     row.className = 'lobby-player-row';
     row.innerHTML = `
-      <div class="lp-token" style="background:${p.color}" title="${p.label}">${p.token}</div>
+      <div class="lp-token ${canEditName ? 'editable' : ''}" data-token-idx="${i}" style="background:${p.color}" title="${canEditName ? 'Nhấn để đổi màu & biểu tượng quân cờ' : p.label}">${renderTokenInner(p.token)}</div>
       <input class="lp-name" type="text" maxlength="16" value="${p.name}" data-idx="${i}" aria-label="Tên người chơi ${i + 1}" ${canEditName ? '' : 'disabled'} />
       <button type="button" class="lp-bot-toggle ${badgeClass}" data-idx="${i}" ${isGuest || i === 0 ? 'disabled' : ''} title="${p.remoteClientId ? 'Người chơi Online' : 'Nhấn để chuyển: Tại máy / Mở mời Online'}">
         ${badgeText}
@@ -279,6 +422,32 @@ function renderLobbyPlayers() {
       }
     });
   }
+
+  // Cho phép nhấn vào biểu tượng quân cờ ở Sảnh để cá nhân hóa màu & hình
+  list.querySelectorAll('.lp-token.editable').forEach((tokEl) => {
+    tokEl.addEventListener('click', () => {
+      soundEngine.playClick();
+      const idx = Number(tokEl.dataset.tokenIdx);
+      const slot = lobbyState.players[idx];
+      if (!slot) return;
+      openTokenCustomizer({
+        name: slot.name,
+        color: slot.color,
+        token: slot.token,
+        onSave: ({ color, token }) => {
+          slot.color = color;
+          slot.token = token;
+          renderLobbyPlayers();
+          savePersistedState();
+          if (roomClient.isGuest) {
+            roomClient.customizeToken({ color, token });
+          } else if (roomClient.isHost) {
+            syncLobbyToRoom();
+          }
+        },
+      });
+    });
+  });
 
   let nameSyncTimer = null;
   list.querySelectorAll('.lp-name').forEach((inp) => {
@@ -1373,6 +1542,26 @@ function handleHostClientAction({ clientId, slotIndex, action, data }) {
     renderAll();
   }
 
+  if (action === 'customize_token') {
+    if (actor) {
+      if (typeof data.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(data.color)) {
+        actor.color = data.color;
+      }
+      if (typeof data.token === 'string' && data.token.length > 0 && data.token.length <= 28000) {
+        actor.token = data.token;
+      }
+      const sl = lobbyState.players.find((pl) => pl.remoteClientId === clientId);
+      if (sl) {
+        sl.color = actor.color;
+        sl.token = actor.token;
+      }
+      renderAll();
+      broadcastSnapshot(true);
+      savePersistedState();
+    }
+    return;
+  }
+
   if (action === 'sell_house') {
     engine.sellHouse(actorId, data.tileId);
     return;
@@ -1679,7 +1868,7 @@ function renderAll() {
       tWrap.innerHTML = here
         .map((p) => {
           const isCur = p.id === cur.id;
-          return `<span class="board-token ${isCur ? 'is-current' : ''}" style="background:${p.color}" title="${p.name}">${p.token}</span>`;
+          return `<span class="board-token ${isCur ? 'is-current' : ''}" style="background:${p.color}" title="${p.name}">${renderTokenInner(p.token)}</span>`;
         })
         .join('');
     }
@@ -1687,14 +1876,20 @@ function renderAll() {
 
   // Render sidebar người chơi
   const sb = $('#players-sidebar');
+  const myGuestPlayerObj = roomClient.isGuest
+    ? view.players.find((pl) => pl.remoteClientId === roomClient.clientId)
+    : null;
+  const myGuestPlayerId = myGuestPlayerObj ? myGuestPlayerObj.id : roomClient.slotIndex;
+
   sb.innerHTML = view.players
     .map((p) => {
       const isCur = p.id === cur.id && !view.gameOver;
       const ownedCount = view.tileStates.filter((s) => s.ownerId === p.id).length;
-      const isMe = roomClient.isGuest && p.id === roomClient.slotIndex;
+      const isMe = roomClient.isGuest && p.id === myGuestPlayerId;
+      const canCustomizeThis = roomClient.isGuest ? isMe : !p.remoteClientId;
       return `
         <div class="player-card ${isCur ? 'active-turn' : ''} ${p.bankrupt ? 'bankrupt' : ''}">
-          <div class="pc-avatar" style="background:${p.color}">${p.token}</div>
+          <div class="pc-avatar ${canCustomizeThis ? 'editable' : ''}" data-avatar-pid="${p.id}" style="background:${p.color}" title="${canCustomizeThis ? 'Nhấn để đổi màu & biểu tượng quân cờ' : p.name}">${renderTokenInner(p.token)}</div>
           <div class="pc-meta">
             <div class="pc-name-row">
               <span class="pc-name">${p.name}</span>
@@ -1713,6 +1908,42 @@ function renderAll() {
       `;
     })
     .join('');
+
+  // Gắn sự kiện nhấn vào biểu tượng quân cờ ngay trong ván đấu để cá nhân hóa
+  sb.querySelectorAll('.pc-avatar.editable').forEach((av) => {
+    av.addEventListener('click', (e) => {
+      e.stopPropagation();
+      soundEngine.playClick();
+      const pid = Number(av.dataset.avatarPid);
+      const target = view.players[pid];
+      if (!target) return;
+      openTokenCustomizer({
+        name: target.name,
+        color: target.color,
+        token: target.token,
+        onSave: ({ color, token }) => {
+          if (roomClient.isGuest) {
+            if (remoteSnapshot?.players?.[pid]) {
+              remoteSnapshot.players[pid].color = color;
+              remoteSnapshot.players[pid].token = token;
+            }
+            sendClientActionFast('customize_token', { color, token });
+            renderAll();
+          } else if (engine && engine.players[pid]) {
+            engine.players[pid].color = color;
+            engine.players[pid].token = token;
+            if (lobbyState.players[pid]) {
+              lobbyState.players[pid].color = color;
+              lobbyState.players[pid].token = token;
+            }
+            renderAll();
+            broadcastSnapshot(true);
+            savePersistedState();
+          }
+        },
+      });
+    });
+  });
 
   // Gắn sự kiện Kick người chơi trong trận cho Chủ phòng
   if (roomClient.isHost && engine) {
@@ -1745,7 +1976,7 @@ function renderAll() {
   }
 
   // Render banner lượt giữa bàn cờ
-  $('#tb-token').textContent = cur.token;
+  $('#tb-token').innerHTML = renderTokenInner(cur.token);
   $('#tb-token').style.background = cur.color;
   $('#tb-name').textContent = `Lượt của ${cur.name}${cur.isBot ? ' (🤖 Bot tạm thay)' : cur.remoteClientId ? ' (Online)' : ''}`;
   $('#tb-sub').textContent = `Vòng ${cur.laps} • ${fmt(cur.money)} • ${BOARD_TILES[cur.pos].name}`;
@@ -2433,7 +2664,7 @@ function showGameOverModal(rankings, mode) {
       <div class="asset-row">
         <div class="asset-row-left">
           <strong style="width:22px">#${idx + 1}</strong>
-          <span class="lp-token" style="width:28px;height:28px;font-size:14px;background:${r.player.color}">${r.player.token}</span>
+          <span class="lp-token" style="width:28px;height:28px;font-size:14px;background:${r.player.color}">${renderTokenInner(r.player.token)}</span>
           <div>
             <div style="font-weight:800;font-size:13px">${r.player.name} ${r.player.bankrupt ? '(Phá sản)' : ''}</div>
             <div style="font-size:11px;color:var(--text-muted)">🏡 ${r.properties} tài sản</div>

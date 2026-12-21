@@ -135,6 +135,15 @@ export class RoomClient {
     }).catch(() => {});
   }
 
+  async customizeToken({ color, token, slotIndex = undefined }) {
+    if (!this.isActive) return;
+    await fetch(`/api/rooms/${this.code}/customize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: this.clientId, color, token, slotIndex }),
+    }).catch(() => {});
+  }
+
   async sendState(event, payload, engineState = null) {
     if (!this.isActive || !this.isHost) return;
     await fetch(`/api/rooms/${this.code}/state`, {

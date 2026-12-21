@@ -405,6 +405,33 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    // POST /api/rooms/:code/customize -> Thành viên tự đổi màu nền & biểu tượng quân cờ
+    if (req.method === 'POST' && sub === 'customize') {
+      try {
+        const body = await readBody(req);
+        const member = room.members.get(body.clientId);
+        if (!member) {
+          return sendJSON(res, 403, { error: 'Bạn không thuộc phòng này.' });
+        }
+        const targetIdx = member.isHost && typeof body.slotIndex === 'number'
+          ? body.slotIndex
+          : member.slotIndex;
+        const sl = room.lobby?.players?.[targetIdx];
+        if (sl) {
+          if (typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color)) {
+            sl.color = body.color;
+          }
+          if (typeof body.token === 'string' && body.token.length > 0 && body.token.length <= 28000) {
+            sl.token = body.token;
+          }
+        }
+        broadcast(room, 'room_update', { room: publicRoomSummary(room) }, { excludeClientId: body.clientId });
+        return sendJSON(res, 200, { ok: true, room: publicRoomSummary(room) });
+      } catch (err) {
+        return sendJSON(res, 400, { error: err.message });
+      }
+    }
+
     // POST /api/rooms/:code/state -> Chủ phòng phát snapshot trận đấu / sự kiện SFX / modal prompt
     if (req.method === 'POST' && sub === 'state') {
       try {
