@@ -67,8 +67,8 @@ function openTokenCustomizer({ name, color, token, onSave }) {
       circle.style.background = selColor;
       circle.innerHTML = renderTokenInner(selToken);
     }
-    $$('.color-swatch-btn').forEach((b) =>
-      b.classList.toggle('active', b.dataset.color.toLowerCase() === selColor.toLowerCase())
+    $$('.color-swatch-btn[data-color]').forEach((b) =>
+      b.classList.toggle('active', (b.dataset.color || '').toLowerCase() === selColor.toLowerCase())
     );
     $$('.icon-choice-btn').forEach((b) =>
       b.classList.toggle('active', b.dataset.icon === selToken)
